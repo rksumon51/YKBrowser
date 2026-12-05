@@ -662,12 +662,11 @@ class MainActivity : AppCompatActivity() {
         if (currentTabIndex >= tabs.size) currentTabIndex = tabs.size - 1
         switchToTab(currentTabIndex)
         // Last incognito tab closed: wipe the whole incognito profile.
+        // webkit 1.9.0: deleteProfile(name) only (the executor+callback
+        // overload arrived in a later webkit version).
         if (wasIncognito && incognitoTabs.isEmpty() && incognitoSupported) {
             try {
-                ProfileStore.getInstance().deleteProfile(
-                    INCOGNITO_PROFILE,
-                    ContextCompat.getMainExecutor(this)
-                ) { /* result ignored */ }
+                ProfileStore.getInstance().deleteProfile(INCOGNITO_PROFILE)
             } catch (e: Exception) { /* skip */ }
         }
     }
