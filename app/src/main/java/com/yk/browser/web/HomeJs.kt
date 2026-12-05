@@ -18,7 +18,9 @@ import org.json.JSONObject
 class HomeJs(
     private val db: AppDatabase,
     private val context: Context? = null,
-    private val onVoiceSearch: (() -> Unit)? = null
+    private val onVoiceSearch: (() -> Unit)? = null,
+    private val onAction: ((String) -> Unit)? = null,
+    private val incognitoSupported: () -> Boolean = { false }
 ) {
 
     @JavascriptInterface
@@ -32,7 +34,7 @@ class HomeJs(
                     for ((name, url) in Prefs.getCustomShortcuts(context)) {
                         if (arr.length() >= 7) break
                         val host = try { Uri.parse(url).host ?: continue } catch (e: Exception) { continue }
-                        seenHosts.add(host)
+                        seenHosts.add(host.removePrefix("www.").removePrefix("m."))
                         arr.put(JSONObject()
                             .put("title", name)
                             .put("label", name)
@@ -46,10 +48,10 @@ class HomeJs(
                 for (url in urls) {
                     if (arr.length() >= 7) break
                     val host = try { Uri.parse(url).host ?: continue } catch (e: Exception) { continue }
-                    if (!seenHosts.add(host)) continue // one shortcut per site
-                    val title = db.historyDao().getTitleFor(url)?.takeIf { it.isNotBlank() } ?: host
-                    // Prefer a short readable label
+                    // Prefer a short readable label; also the key for "one shortcut per site".
                     val label = host.removePrefix("www.").removePrefix("m.")
+                    if (!seenHosts.add(label)) continue
+                    val title = db.historyDao().getTitleFor(url)?.takeIf { it.isNotBlank() } ?: host
                     arr.put(JSONObject()
                         .put("title", title)
                         .put("label", label)
@@ -81,6 +83,21 @@ class HomeJs(
         val ctx = context ?: return
         Prefs.removeCustomShortcut(ctx, url.trim())
     }
+
+    /** Tap on the home page search box: native search page takes over (see MainActivity). */
+    @JavascriptInterface
+    fun openSearch() {
+        onAction?.invoke("search")
+    }
+
+    /** Chips on the home page: "incognito", "bookmarks", "history". */
+    @JavascriptInterface
+    fun doAction(action: String) {
+        onAction?.invoke(action)
+    }
+
+    @JavascriptInterface
+    fun isIncognitoSupported(): Boolean = incognitoSupported()
 
     /** Mic button on the home page search box — opens Android voice search. */
     @JavascriptInterface

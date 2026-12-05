@@ -58,6 +58,18 @@
                     android:singleLine="true" />
 
                 <ImageView
+                    android:id="@+id/clearIcon"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:layout_marginStart="4dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Clear"
+                    android:padding="4dp"
+                    android:src="@drawable/ic_close"
+                    android:tint="@color/browser_text_secondary"
+                    android:visibility="gone" />
+
+                <ImageView
                     android:id="@+id/keyIcon"
                     android:layout_width="20dp"
                     android:layout_height="20dp"
@@ -239,6 +251,27 @@
         </FrameLayout>
 
     </LinearLayout>
+
+    <!-- Chrome-style search page: recent searches + live suggestions (top margin set in code) -->
+    <FrameLayout
+        android:id="@+id/searchOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/browser_bg"
+        android:clickable="true"
+        android:focusable="false"
+        android:visibility="gone">
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/searchList"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:clipToPadding="false"
+            android:overScrollMode="never"
+            android:paddingTop="4dp"
+            android:paddingBottom="16dp" />
+
+    </FrameLayout>
 
     <!-- Tab switcher overlay (full screen, on top of everything) -->
     <FrameLayout

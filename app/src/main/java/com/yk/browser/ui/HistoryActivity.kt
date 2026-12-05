@@ -81,6 +81,7 @@ class HistoryActivity : AppCompatActivity() {
                 .setPositiveButton("মুছুন") { _, _ ->
                     lifecycleScope.launch(Dispatchers.IO) {
                         db.historyDao().clear()
+                        com.yk.browser.data.RecentSearches.clear(this@HistoryActivity)
                         withContext(Dispatchers.Main) {
                             CookieManager.getInstance().removeAllCookies(null)
                             CookieManager.getInstance().flush()

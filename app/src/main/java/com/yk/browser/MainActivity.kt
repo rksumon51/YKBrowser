@@ -23,6 +23,20 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import org.json.JSONArray
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import java.net.URL
+import java.net.HttpURLConnection
+import com.yk.browser.ui.SuggestionItem
+import com.yk.browser.ui.SuggestionAdapter
+import com.yk.browser.data.RecentSearches
+import androidx.recyclerview.widget.LinearLayoutManager
+import android.view.animation.DecelerateInterpolator
+import android.view.ViewGroup
+import android.transition.TransitionManager
+import android.text.TextWatcher
+import android.text.Editable
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -133,6 +147,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabCardAdapter: TabCardAdapter
 
     private var menuPopup: PopupWindow? = null
+
+    /** Chrome-style search page (recent searches + live suggestions). */
+    private lateinit var searchOverlay: View
+    private lateinit var searchList: RecyclerView
+    private lateinit var clearIcon: ImageView
+    private lateinit var suggestionAdapter: SuggestionAdapter
+    private var searchOpen = false
+    private var suggestJob: Job? = null
     private var accountPopup: PopupWindow? = null
 
     /** Login attempt waiting for success confirmation. No popup — auto-saves only if login succeeds. */
@@ -168,10 +190,18 @@ class MainActivity : AppCompatActivity() {
         if (url.startsWith(HOME_URL)) HOME_URL else url
 
     /** Resolves a theme attribute (?attr/...) to a concrete color int. */
-    private fun resolveColor(attr: Int): Int {
-        val tv = TypedValue()
-        theme.resolveAttribute(attr, tv, true)
-        return tv.data
+    private fun resolveColor(attr: Int): Int = when (attr) {
+        // Use the app's own day/night tokens. (TypedValue.data of android:textColorPrimary is a
+        // ColorStateList reference, not a colour, which made the address bar text invisible.)
+        android.R.attr.textColorPrimary ->
+            ContextCompat.getColor(this, R.color.browser_text_primary)
+        android.R.attr.textColorSecondary ->
+            ContextCompat.getColor(this, R.color.browser_text_secondary)
+        else -> {
+            val tv = TypedValue()
+            theme.resolveAttribute(attr, tv, true)
+            tv.data
+        }
     }
 
     private fun isIncognito(web: WebView): Boolean = incognitoTabs.contains(web)
@@ -295,6 +325,7 @@ class MainActivity : AppCompatActivity() {
         switcherNormalUnderline = findViewById(R.id.switcherNormalUnderline)
         switcherIncognitoUnderline = findViewById(R.id.switcherIncognitoUnderline)
         switcherIncognitoToggle = findViewById(R.id.switcherIncognitoToggle)
+        initSearchOverlay()
 
         val menuButton: ImageButton = findViewById(R.id.menuButton)
         val tabButton: FrameLayout = findViewById(R.id.tabButton)
@@ -439,7 +470,12 @@ class MainActivity : AppCompatActivity() {
         }
         if (!incognito) {
             web.addJavascriptInterface(
-                HomeJs(db, this) { startVoiceSearch() },
+                HomeJs(
+                    db, this,
+                    onVoiceSearch = { runOnUiThread { startVoiceSearch() } },
+                    onAction = { action -> runOnUiThread { handleHomeAction(action) } },
+                    incognitoSupported = { incognitoSupported }
+                ),
                 "AndroidHome"
             )
         }
@@ -683,6 +719,7 @@ class MainActivity : AppCompatActivity() {
     // ---- Tab switcher (full-screen overlay) ----
 
     private fun showTabSwitcher() {
+        closeSearchOverlay()
         showingIncognitoList = isCurrentIncognito()
         tabSwitcherOverlay.visibility = View.VISIBLE
         refreshTabSwitcher()
@@ -731,6 +768,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onBackPressed() {
         when {
+            searchOpen -> closeSearchOverlay()
             tabSwitcherOverlay.visibility == View.VISIBLE -> hideTabSwitcher()
             findBar.visibility == View.VISIBLE -> hideFindBar()
             webview.canGoBack() -> webview.goBack()
@@ -741,11 +779,184 @@ class MainActivity : AppCompatActivity() {
     private fun loadFromBar() {
         var input = addressBar.text.toString().trim()
         if (input.isEmpty()) return
+        val isUrl = input.contains("://") || (input.contains(".") && !input.contains(" "))
+        if (!isUrl && !isCurrentIncognito()) RecentSearches.add(this, input)
         if (!input.contains("://")) {
-            input = if (input.contains(".") && !input.contains(" ")) "https://$input"
+            input = if (isUrl) "https://$input"
             else "https://www.google.com/search?q=" + URLEncoder.encode(input, "UTF-8")
         }
+        closeSearchOverlay(restoreText = false)
         webview.loadUrl(input)
+    }
+
+    // ---- Chrome-style search page ----
+
+    private fun initSearchOverlay() {
+        searchOverlay = findViewById(R.id.searchOverlay)
+        searchList = findViewById(R.id.searchList)
+        clearIcon = findViewById(R.id.clearIcon)
+
+        suggestionAdapter = SuggestionAdapter(
+            onPick = { text ->
+                addressBar.setText(text)
+                addressBar.setSelection(text.length)
+                loadFromBar()
+            },
+            onFill = { text ->
+                addressBar.setText(text)
+                addressBar.setSelection(text.length)
+            },
+            onRemove = { text ->
+                RecentSearches.remove(this, text)
+                refreshSuggestions(addressBar.text.toString())
+            }
+        )
+        searchList.layoutManager = LinearLayoutManager(this)
+        searchList.adapter = suggestionAdapter
+        // Dragging the list hides the keyboard, like Chrome.
+        searchList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(rv: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_DRAGGING) hideKeyboard()
+            }
+        })
+
+        // Keep the first-focus (app start) away from the address bar so the search page
+        // only opens when the person actually taps it.
+        toolbar.isFocusable = true
+        toolbar.isFocusableInTouchMode = true
+        toolbar.requestFocus()
+
+        addressBar.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) openSearchOverlay() else if (searchOpen) closeSearchOverlay()
+        }
+        addressBar.setOnClickListener { openSearchOverlay() }
+        addressBar.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (!searchOpen) return
+                updateClearIcon()
+                refreshSuggestions(s?.toString() ?: "")
+            }
+        })
+        clearIcon.setOnClickListener {
+            addressBar.setText("")
+            addressBar.requestFocus()
+        }
+    }
+
+    private fun handleHomeAction(action: String) {
+        when (action) {
+            "search" -> openSearchOverlay()
+            "incognito" -> if (incognitoSupported) createNewTab(true)
+            "history" -> startActivity(Intent(this, HistoryActivity::class.java))
+            "bookmarks" -> startActivity(Intent(this, BookmarksActivity::class.java))
+        }
+    }
+
+    private fun setToolbarButtonsVisible(visible: Boolean) {
+        TransitionManager.beginDelayedTransition(toolbar as ViewGroup)
+        val v = if (visible) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.profileAvatar).visibility = v
+        findViewById<View>(R.id.tabButton).visibility = v
+        findViewById<View>(R.id.menuButton).visibility = v
+    }
+
+    private fun updateClearIcon() {
+        clearIcon.visibility =
+            if (searchOpen && addressBar.text.isNotEmpty()) View.VISIBLE else View.GONE
+    }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(addressBar.windowToken, 0)
+    }
+
+    /** Omnibox grows to full width, the search page rises in, keyboard opens. */
+    private fun openSearchOverlay() {
+        if (searchOpen) return
+        searchOpen = true
+        val lp = searchOverlay.layoutParams as FrameLayout.LayoutParams
+        lp.topMargin = toolbar.bottom
+        searchOverlay.layoutParams = lp
+
+        val incognitoNow = isCurrentIncognito()
+        suggestionAdapter.incognito = incognitoNow
+        searchOverlay.setBackgroundColor(
+            if (incognitoNow) Color.parseColor(INCOGNITO_BG)
+            else ContextCompat.getColor(this, R.color.browser_bg))
+        setToolbarButtonsVisible(false)
+        updateClearIcon()
+
+        searchOverlay.alpha = 0f
+        searchOverlay.translationY = dp(24).toFloat()
+        searchOverlay.visibility = View.VISIBLE
+        searchOverlay.animate().alpha(1f).translationY(0f).setDuration(220)
+            .setInterpolator(DecelerateInterpolator()).start()
+
+        addressBar.requestFocus()
+        addressBar.post {
+            addressBar.selectAll()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.showSoftInput(addressBar, InputMethodManager.SHOW_IMPLICIT)
+        }
+        refreshSuggestions(addressBar.text.toString())
+    }
+
+    private fun closeSearchOverlay(restoreText: Boolean = true) {
+        if (!searchOpen) return
+        searchOpen = false
+        suggestJob?.cancel()
+        setToolbarButtonsVisible(true)
+        clearIcon.visibility = View.GONE
+        searchOverlay.animate().alpha(0f).translationY(dp(12).toFloat()).setDuration(150)
+            .withEndAction { if (!searchOpen) searchOverlay.visibility = View.GONE }.start()
+        toolbar.requestFocus()   // takes focus off the address bar (listener sees hasFocus=false)
+        hideKeyboard()
+        if (restoreText) {
+            val u = webview.url ?: ""
+            addressBar.setText(if (u.startsWith("file:///android_asset/")) "" else u)
+        }
+    }
+
+    /** Recent searches when empty; typed text + matching recents + live Google suggestions otherwise. */
+    private fun refreshSuggestions(raw: String) {
+        val q = raw.trim()
+        val incognito = isCurrentIncognito()
+        suggestJob?.cancel()
+        val recents = if (incognito) emptyList() else RecentSearches.get(this)
+        if (q.isEmpty() || q == (webview.url ?: "")) {
+            suggestionAdapter.submit(recents.take(12).map { SuggestionItem(it, true) })
+            return
+        }
+        val local = recents.filter { it.contains(q, ignoreCase = true) && !it.equals(q, true) }.take(3)
+        val head = listOf(SuggestionItem(q, isRecent = false, isTyped = true)) +
+            local.map { SuggestionItem(it, true) }
+        suggestionAdapter.submit(head)
+        if (incognito) return   // incognito: nothing is sent anywhere while typing
+        suggestJob = lifecycleScope.launch {
+            delay(250)
+            val net = withContext(Dispatchers.IO) { fetchSuggestions(q) }
+            if (!searchOpen) return@launch
+            val extra = net.filter { n ->
+                !n.equals(q, true) && local.none { it.equals(n, true) }
+            }.take(8)
+            suggestionAdapter.submit(head + extra.map { SuggestionItem(it, false) })
+        }
+    }
+
+    private fun fetchSuggestions(q: String): List<String> = try {
+        val url = URL("https://suggestqueries.google.com/complete/search?client=firefox&q=" +
+            URLEncoder.encode(q, "UTF-8"))
+        val c = url.openConnection() as HttpURLConnection
+        c.connectTimeout = 3000
+        c.readTimeout = 3000
+        val body = c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        c.disconnect()
+        val arr = JSONArray(body).getJSONArray(1)
+        (0 until arr.length()).map { arr.getString(it) }
+    } catch (e: Exception) {
+        emptyList()
     }
 
     // ---- ⋮ menu (PopupWindow) ----
