@@ -5,6 +5,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.PopupMenu
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import com.yk.browser.R
@@ -14,14 +15,32 @@ import kotlinx.coroutines.CoroutineScope
 class BookmarksAdapter(
     private val scope: CoroutineScope,
     private val onOpen: (Bookmark) -> Unit,
+    private val onEdit: (Bookmark) -> Unit,
     private val onDelete: (Bookmark) -> Unit
 ) : RecyclerView.Adapter<BookmarksAdapter.Holder>() {
 
     private val items = mutableListOf<Bookmark>()
+    private var allItems: List<Bookmark> = emptyList()
+    private var query: String = ""
 
     fun submit(list: List<Bookmark>) {
+        allItems = list
+        rebuild()
+    }
+
+    fun filter(q: String) {
+        query = q.trim()
+        rebuild()
+    }
+
+    private fun rebuild() {
+        val filtered = if (query.isEmpty()) allItems
+        else allItems.filter {
+            it.title.contains(query, ignoreCase = true) ||
+                it.url.contains(query, ignoreCase = true)
+        }
         items.clear()
-        items.addAll(list)
+        items.addAll(filtered)
         notifyDataSetChanged()
     }
 
@@ -30,7 +49,7 @@ class BookmarksAdapter(
         val ivFavicon: ImageView = view.findViewById(R.id.ivFavicon)
         val tvTitle: TextView = view.findViewById(R.id.tvTitle)
         val tvUrl: TextView = view.findViewById(R.id.tvUrl)
-        val btnDelete: ImageButton = view.findViewById(R.id.btnDelete)
+        val btnMore: ImageButton = view.findViewById(R.id.btnMore)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
@@ -42,12 +61,28 @@ class BookmarksAdapter(
 
     override fun onBindViewHolder(holder: Holder, position: Int) {
         val bookmark = items[position]
+        val host = FaviconLoader.hostOf(bookmark.url)
         holder.tvLetter.text = (bookmark.title.takeIf { it.isNotBlank() } ?: bookmark.url)
             .firstOrNull()?.uppercaseChar()?.toString() ?: "?"
-        FaviconLoader.load(FaviconLoader.hostOf(bookmark.url), holder.ivFavicon, holder.tvLetter, scope)
+        FaviconLoader.applyPlaceholder(holder.itemView.context, holder.tvLetter, host)
+        FaviconLoader.load(host, holder.ivFavicon, holder.tvLetter, scope)
         holder.tvTitle.text = bookmark.title.ifEmpty { bookmark.url }
-        holder.tvUrl.text = bookmark.url
+        holder.tvUrl.text = host
         holder.itemView.setOnClickListener { onOpen(bookmark) }
-        holder.btnDelete.setOnClickListener { onDelete(bookmark) }
+        val showMenu = {
+            PopupMenu(holder.itemView.context, holder.btnMore).apply {
+                menu.add("সম্পাদনা")
+                menu.add("মুছুন")
+                setOnMenuItemClickListener { item ->
+                    when (item.title) {
+                        "সম্পাদনা" -> onEdit(bookmark)
+                        "মুছুন" -> onDelete(bookmark)
+                    }
+                    true
+                }
+            }.show()
+        }
+        holder.btnMore.setOnClickListener { showMenu() }
+        holder.itemView.setOnLongClickListener { showMenu(); true }
     }
 }

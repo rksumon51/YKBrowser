@@ -1,192 +1,356 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
     android:background="@color/browser_bg">
 
-    <!-- Chrome toolbar: back, forward, omnibox, avatar, tab badge, menu -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:background="@color/browser_bg"
-        android:paddingTop="8dp"
-        android:paddingBottom="8dp"
-        android:paddingStart="4dp"
-        android:paddingEnd="4dp">
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:background="@color/browser_bg">
 
-        <ImageButton
-            android:id="@+id/backButton"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Back"
-            android:src="@drawable/ic_back"
-            android:tint="?attr/colorOnSurfaceVariant" />
-
-        <ImageButton
-            android:id="@+id/forwardButton"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Forward"
-            android:src="@drawable/ic_forward"
-            android:tint="?attr/colorOnSurfaceVariant" />
-
-        <!-- Omnibox: 48dp stadium pill -->
+        <!-- Toolbar: 56dp, omnibox + avatar + tab badge + menu -->
         <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_weight="1"
+            android:id="@+id/toolbar"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
             android:orientation="horizontal"
             android:gravity="center_vertical"
-            android:background="@drawable/bg_omnibox"
-            android:paddingStart="16dp"
+            android:background="@color/browser_bg"
+            android:paddingStart="8dp"
             android:paddingEnd="8dp">
 
-            <ImageView
-                android:id="@+id/lockIcon"
-                android:layout_width="20dp"
-                android:layout_height="20dp"
-                android:src="@drawable/ic_lock"
-                android:tint="?attr/colorOnSurfaceVariant" />
-
-            <EditText
-                android:id="@+id/addressBar"
+            <!-- Omnibox: 40dp stadium pill -->
+            <LinearLayout
+                android:id="@+id/omnibox"
                 android:layout_width="0dp"
-                android:layout_height="match_parent"
+                android:layout_height="40dp"
                 android:layout_weight="1"
-                android:layout_marginStart="10dp"
-                android:background="@null"
-                android:hint="Search or type URL"
-                android:textColorHint="?attr/colorOnSurfaceVariant"
-                android:textColor="?attr/colorOnSurface"
-                android:textSize="16sp"
-                android:imeOptions="actionGo"
-                android:inputType="textUri"
-                android:singleLine="true" />
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:background="@drawable/bg_omnibox"
+                android:paddingStart="16dp"
+                android:paddingEnd="8dp">
+
+                <ImageView
+                    android:id="@+id/lockIcon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:contentDescription="Connection security"
+                    android:src="@drawable/ic_lock"
+                    android:tint="@color/browser_text_secondary" />
+
+                <EditText
+                    android:id="@+id/addressBar"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:layout_marginStart="10dp"
+                    android:background="@null"
+                    android:hint="খুঁজুন বা URL লিখুন"
+                    android:textColorHint="@color/browser_text_secondary"
+                    android:textColor="@color/browser_text_primary"
+                    android:textSize="14sp"
+                    android:imeOptions="actionGo"
+                    android:inputType="textUri"
+                    android:singleLine="true" />
+
+                <ImageView
+                    android:id="@+id/keyIcon"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_marginStart="8dp"
+                    android:contentDescription="Saved login available"
+                    android:src="@drawable/ic_key"
+                    android:tint="@color/browser_success"
+                    android:visibility="gone" />
+
+            </LinearLayout>
+
+            <!-- Profile avatar: 48dp touch target, 28dp circle -->
+            <FrameLayout
+                android:id="@+id/profileAvatar"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Account">
+
+                <TextView
+                    android:id="@+id/avatarLetter"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:layout_gravity="center"
+                    android:gravity="center"
+                    android:background="@drawable/bg_favicon_circle"
+                    android:textColor="@color/browser_on_primary_container"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <ImageView
+                    android:id="@+id/avatarPerson"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="Not signed in"
+                    android:src="@drawable/ic_person"
+                    android:tint="@color/browser_text_secondary"
+                    android:visibility="gone" />
+
+            </FrameLayout>
+
+            <!-- Tab badge: 48dp touch target, 24dp box + count -->
+            <FrameLayout
+                android:id="@+id/tabButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Tabs">
+
+                <View
+                    android:id="@+id/tabButtonBadge"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_tab_badge" />
+
+                <TextView
+                    android:id="@+id/tabCount"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="1"
+                    android:textColor="@color/browser_text_secondary"
+                    android:textSize="12sp" />
+
+            </FrameLayout>
+
+            <ImageButton
+                android:id="@+id/menuButton"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Menu"
+                android:src="@drawable/ic_more"
+                android:tint="@color/browser_text_secondary" />
 
         </LinearLayout>
 
-        <!-- Profile avatar: 32dp circle -->
-        <ImageView
-            android:id="@+id/profileAvatar"
-            android:layout_width="32dp"
-            android:layout_height="32dp"
-            android:layout_marginStart="4dp"
-            android:layout_marginEnd="4dp"
-            android:contentDescription="Profile"
-            android:src="@drawable/ic_profile"
-            android:tint="?attr/colorOnSurfaceVariant" />
+        <!-- Progress: 3dp primary line -->
+        <com.google.android.material.progressindicator.LinearProgressIndicator
+            android:id="@+id/progress"
+            android:layout_width="match_parent"
+            android:layout_height="3dp"
+            android:visibility="gone"
+            app:indicatorColor="@color/browser_primary"
+            app:trackColor="@color/browser_surface_container_high" />
 
-        <!-- Tab badge: rounded-square outline 26dp, number 12sp bold -->
-        <FrameLayout
-            android:id="@+id/tabButton"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Tabs">
+        <!-- Find in page bar -->
+        <LinearLayout
+            android:id="@+id/findBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="@color/browser_surface"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:orientation="horizontal"
+                android:gravity="center_vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="4dp">
+
+                <EditText
+                    android:id="@+id/findInput"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@null"
+                    android:hint="পেজে খুঁজুন"
+                    android:textColorHint="@color/browser_text_secondary"
+                    android:textColor="@color/browser_text_primary"
+                    android:textSize="14sp"
+                    android:imeOptions="actionSearch"
+                    android:inputType="text"
+                    android:singleLine="true" />
+
+                <TextView
+                    android:id="@+id/findCount"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="0/0"
+                    android:textColor="@color/browser_text_secondary"
+                    android:textSize="12sp" />
+
+                <ImageButton
+                    android:id="@+id/findPrev"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Previous match"
+                    android:src="@drawable/ic_arrow_up"
+                    android:tint="@color/browser_text_secondary" />
+
+                <ImageButton
+                    android:id="@+id/findNext"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Next match"
+                    android:src="@drawable/ic_arrow_down"
+                    android:tint="@color/browser_text_secondary" />
+
+                <ImageButton
+                    android:id="@+id/findClose"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Close find bar"
+                    android:src="@drawable/ic_close"
+                    android:tint="@color/browser_text_secondary" />
+
+            </LinearLayout>
 
             <View
-                android:layout_width="26dp"
-                android:layout_height="26dp"
-                android:layout_gravity="center"
-                android:background="@drawable/bg_tab_badge" />
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/browser_divider" />
 
-            <TextView
-                android:id="@+id/tabCount"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                android:text="1"
-                android:textSize="12sp"
-                android:textStyle="bold"
-                android:textColor="?attr/colorOnSurfaceVariant" />
+        </LinearLayout>
+
+        <!-- WebView container -->
+        <FrameLayout
+            android:id="@+id/tabContainer"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="@color/browser_bg">
+
+            <WebView
+                android:id="@+id/webview"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
 
         </FrameLayout>
 
-        <ImageButton
-            android:id="@+id/menuButton"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Menu"
-            android:src="@drawable/ic_more"
-            android:tint="?attr/colorOnSurfaceVariant" />
-
     </LinearLayout>
 
-    <!-- Progress: 2dp primary line -->
-    <com.google.android.material.progressindicator.LinearProgressIndicator
-        android:id="@+id/progress"
-        android:layout_width="match_parent"
-        android:layout_height="2dp"
-        android:visibility="gone"
-        app:indicatorColor="?attr/colorPrimary"
-        app:trackColor="@android:color/transparent" />
-
-    <!-- WebView container -->
+    <!-- Tab switcher overlay (full screen, on top of everything) -->
     <FrameLayout
-        android:id="@+id/tabContainer"
+        android:id="@+id/tabSwitcherOverlay"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:background="@color/browser_bg">
+        android:layout_height="match_parent"
+        android:background="@color/browser_bg"
+        android:visibility="gone">
 
-        <WebView
-            android:id="@+id/webview"
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="match_parent" />
+            android:layout_height="match_parent"
+            android:orientation="vertical">
+
+            <!-- Toggle row: 48dp + 1dp divider -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:orientation="horizontal"
+                android:background="@color/browser_bg">
+
+                <FrameLayout
+                    android:id="@+id/switcherNormalToggle"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackground"
+                    android:contentDescription="Normal tabs">
+
+                    <View
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:layout_gravity="center"
+                        android:background="@drawable/bg_tab_badge" />
+
+                    <TextView
+                        android:id="@+id/switcherTabCount"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_gravity="center"
+                        android:fontFamily="sans-serif-medium"
+                        android:text="1"
+                        android:textColor="@color/browser_text_primary"
+                        android:textSize="12sp" />
+
+                    <View
+                        android:id="@+id/switcherNormalUnderline"
+                        android:layout_width="match_parent"
+                        android:layout_height="3dp"
+                        android:layout_gravity="bottom"
+                        android:background="@color/browser_primary" />
+
+                </FrameLayout>
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <ImageButton
+                        android:id="@+id/switcherIncognitoToggle"
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:background="?attr/selectableItemBackground"
+                        android:contentDescription="Incognito tabs"
+                        android:src="@drawable/ic_eye_off"
+                        android:tint="@color/browser_text_secondary" />
+
+                    <View
+                        android:id="@+id/switcherIncognitoUnderline"
+                        android:layout_width="match_parent"
+                        android:layout_height="3dp"
+                        android:background="@color/browser_primary"
+                        android:visibility="gone" />
+
+                </LinearLayout>
+
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="@color/browser_divider" />
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/tabGrid"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:clipToPadding="false"
+                android:padding="12dp" />
+
+        </LinearLayout>
+
+        <!-- New tab FAB: floating bottom-end over the grid -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/fabNewTab"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="16dp"
+            android:contentDescription="New tab"
+            android:text=""
+            app:backgroundTint="@color/browser_primary"
+            app:cornerRadius="16dp"
+            app:icon="@drawable/ic_add"
+            app:iconGravity="textStart"
+            app:iconSize="24dp"
+            app:iconTint="@color/browser_on_primary" />
 
     </FrameLayout>
 
-    <!-- Bottom tab strip -->
-    <LinearLayout
-        android:id="@+id/tabStrip"
-        android:layout_width="match_parent"
-        android:layout_height="72dp"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:background="@color/browser_bg"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp">
-
-        <HorizontalScrollView
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:scrollbars="none">
-
-            <LinearLayout
-                android:id="@+id/tabStripItems"
-                android:layout_width="wrap_content"
-                android:layout_height="match_parent"
-                android:orientation="horizontal"
-                android:gravity="center_vertical" />
-
-        </HorizontalScrollView>
-
-        <ImageButton
-            android:id="@+id/newTabButton"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="New tab"
-            android:src="@drawable/ic_add"
-            android:tint="?attr/colorOnSurface" />
-
-        <ImageButton
-            android:id="@+id/expandTabsButton"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Show tabs"
-            android:src="@drawable/ic_expand"
-            android:tint="?attr/colorOnSurface" />
-
-    </LinearLayout>
-
-</LinearLayout>
+</FrameLayout>

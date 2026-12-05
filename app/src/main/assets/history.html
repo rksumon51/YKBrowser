@@ -6,19 +6,27 @@
 <title>History</title>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; }
-  body { background:#1f1f1f; color:#e3e3e3; font-family:Roboto, Arial, sans-serif; min-height:100vh; }
-  .header { padding:16px; display:flex; align-items:center; gap:12px; border-bottom:1px solid #3c4043; position:sticky; top:0; background:#1f1f1f; }
-  .header h1 { font-size:20px; font-weight:500; }
-  .back { width:40px; height:40px; border-radius:50%; border:none; background:transparent; color:#e3e3e3; font-size:20px; cursor:pointer; }
+  :root {
+    --bg:#1f1f1f; --surface:#202124; --surface-container:#303134; --surface-container-high:#3c4043;
+    --primary:#8ab4f8; --text:#e8eaed; --text-secondary:#9aa0a6; --divider:#3c4043;
+  }
+  :root[data-theme="light"] {
+    --bg:#f8f9fa; --surface:#ffffff; --surface-container:#f1f3f4; --surface-container-high:#e8eaed;
+    --primary:#0b57d0; --text:#202124; --text-secondary:#5f6368; --divider:#dadce0;
+  }
+  body { background:var(--bg); color:var(--text); font-family:Roboto, "Noto Sans Bengali", Arial, sans-serif; min-height:100vh; }
+  .header { padding:16px; display:flex; align-items:center; gap:12px; border-bottom:1px solid var(--divider); position:sticky; top:0; background:var(--bg); }
+  .header h1 { font-size:16px; font-weight:500; }
+  .back { width:40px; height:40px; border-radius:50%; border:none; background:transparent; color:var(--text); font-size:20px; cursor:pointer; }
   .list { padding:8px 0; }
   .item { display:flex; align-items:center; gap:12px; padding:12px 16px; cursor:pointer; }
-  .item:active { background:#3c4043; }
-  .fav { width:32px; height:32px; border-radius:50%; background:#303134; display:flex; align-items:center; justify-content:center; overflow:hidden; flex-shrink:0; }
+  .item:active { background:var(--surface-container-high); }
+  .fav { width:32px; height:32px; border-radius:50%; background:var(--surface-container); display:flex; align-items:center; justify-content:center; overflow:hidden; flex-shrink:0; }
   .fav img { width:20px; height:20px; }
   .info { flex:1; min-width:0; }
-  .title { font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .url { font-size:13px; color:#9aa0a6; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .empty { text-align:center; color:#5f6368; padding:40px 20px; }
+  .title { font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .url { font-size:12px; color:var(--text-secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .empty { text-align:center; color:var(--text-secondary); padding:40px 20px; }
 </style>
 </head>
 <body>
@@ -28,6 +36,11 @@
 </div>
 <div class="list" id="list"></div>
 <script>
+(function applyTheme(){
+  var params = new URLSearchParams(location.search);
+  var theme = params.get('theme') === 'light' ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', theme);
+})();
 (function(){
   try {
     var data = JSON.parse(AndroidHome.getShortcuts());

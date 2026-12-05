@@ -13,8 +13,12 @@
     <color name="browser_text_primary">#202124</color>
     <color name="browser_text_secondary">#5F6368</color>
     <color name="browser_divider">#DADCE0</color>
-    <color name="browser_error">#B3261E</color>
     <color name="browser_success">#188038</color>
+    <color name="browser_error">#B3261E</color>
+    <color name="browser_success_container">#E6F4EA</color>
+    <color name="browser_error_container">#FCE8E6</color>
+    <color name="browser_warning_container">#FEF7E0</color>
+    <color name="browser_warning_text">#8A5A00</color>
 
     <color name="ic_launcher_background">#000000</color>
 </resources>

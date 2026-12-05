@@ -3,50 +3,44 @@ package com.yk.browser.ui
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Bundle
-import android.text.InputType
 import android.view.View
-import android.widget.CheckBox
-import android.widget.EditText
+import android.webkit.CookieManager
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.common.api.ApiException
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.yk.browser.R
 import com.yk.browser.auth.AuthManager
-import com.yk.browser.backup.BackupManager
 import com.yk.browser.backup.BackupPinHolder
-import com.yk.browser.backup.BackupResult
+import com.yk.browser.data.AppDatabase
 import com.yk.browser.data.Prefs
 import com.yk.browser.sync.SyncScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 class SettingsActivity : AppCompatActivity() {
 
-    private val backupManager by lazy { BackupManager(this) }
-
     private lateinit var tvAccount: TextView
+    private lateinit var tvAccountSub: TextView
     private lateinit var tvVersion: TextView
     private lateinit var tvFirebaseNotice: LinearLayout
-    private lateinit var btnSignIn: com.google.android.material.button.MaterialButton
-    private lateinit var btnSignOut: com.google.android.material.button.MaterialButton
-    private lateinit var btnSetPin: com.google.android.material.button.MaterialButton
-    private lateinit var btnRestoreCloud: com.google.android.material.button.MaterialButton
-    private lateinit var btnRestoreLocal: com.google.android.material.button.MaterialButton
-    private lateinit var switchCloud: SwitchMaterial
-    private lateinit var switchLocal: SwitchMaterial
+    private lateinit var tvLoginsSub: TextView
+    private lateinit var btnSignIn: MaterialButton
     private lateinit var switchDarkMode: SwitchMaterial
+    private lateinit var avatarLetter: TextView
+    private lateinit var ivAccountCheck: ImageView
 
     private val googleSignInLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -68,56 +62,22 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-    private val exportLauncher =
-        registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-            if (uri == null) return@registerForActivityResult
-            requirePin { pin ->
-                lifecycleScope.launch {
-                    val payload = withContext(Dispatchers.IO) { backupManager.buildPayloadJson() }
-                    val result = withContext(Dispatchers.IO) { backupManager.local.exportTo(uri, payload, pin) }
-                    toast(describe(result))
-                }
-            }
-        }
-
-    private val importLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri == null) return@registerForActivityResult
-            requirePin { pin ->
-                lifecycleScope.launch {
-                    try {
-                        val json = withContext(Dispatchers.IO) { backupManager.local.importFrom(uri, pin) }
-                        val result = withContext(Dispatchers.IO) { backupManager.restoreJson(json) }
-                        toast(describe(result))
-                    } catch (e: Exception) {
-                        toast("Import failed: wrong PIN or bad file")
-                    }
-                }
-            }
-        }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
         SyncScheduler.schedule(this)
 
-        findViewById<com.google.android.material.appbar.MaterialToolbar>(R.id.toolbar)
-            .setNavigationOnClickListener { finish() }
+        findViewById<ImageButton>(R.id.btnBack).setOnClickListener { finish() }
 
         tvAccount = findViewById(R.id.tvAccount)
+        tvAccountSub = findViewById(R.id.tvAccountSub)
         tvVersion = findViewById(R.id.tvVersion)
         tvFirebaseNotice = findViewById(R.id.tvFirebaseNotice)
+        tvLoginsSub = findViewById(R.id.tvLoginsSub)
         btnSignIn = findViewById(R.id.btnSignIn)
-        btnSignOut = findViewById(R.id.btnSignOut)
-        btnSetPin = findViewById(R.id.btnSetPin)
-        btnRestoreCloud = findViewById(R.id.btnRestoreCloud)
-        btnRestoreLocal = findViewById(R.id.btnRestoreLocal)
-        switchCloud = findViewById(R.id.switchCloud)
-        switchLocal = findViewById(R.id.switchLocal)
         switchDarkMode = findViewById(R.id.switchDarkMode)
-        val btnBackupNow: com.google.android.material.button.MaterialButton = findViewById(R.id.btnBackupNow)
-        val btnExport: com.google.android.material.button.MaterialButton = findViewById(R.id.btnExport)
-        val btnImport: com.google.android.material.button.MaterialButton = findViewById(R.id.btnImport)
+        avatarLetter = findViewById(R.id.avatarLetter)
+        ivAccountCheck = findViewById(R.id.ivAccountCheck)
 
         // App version is read from the package — never hardcoded.
         val versionName = try {
@@ -132,28 +92,55 @@ class SettingsActivity : AppCompatActivity() {
         } catch (e: Exception) {
             null
         }
-        tvVersion.text = if (versionName != null) "YKBrowser v$versionName" else "YKBrowser"
+        tvVersion.text = if (versionName != null) "সংস্করণ $versionName" else "YKBrowser"
 
-        btnSignIn.setOnClickListener {
-            if (!AuthManager.isFirebaseConfigured(this)) {
-                toast("Firebase not configured yet — add google-services.json (see FIREBASE_SETUP.md) and rebuild")
-                return@setOnClickListener
+        findViewById<View>(R.id.rowAccount).setOnClickListener {
+            val email = AuthManager.currentEmail()
+            if (email == null) {
+                signIn()
+            } else {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(email)
+                    .setMessage("এই অ্যাকাউন্ট থেকে সাইন আউট করবেন?")
+                    .setPositiveButton("সাইন আউট") { _, _ ->
+                        AuthManager.signOut(this)
+                        BackupPinHolder.pin = null
+                        refreshAccount()
+                        toast("Signed out")
+                    }
+                    .setNegativeButton("বাতিল", null)
+                    .show()
             }
-            val client = GoogleSignIn.getClient(this, AuthManager.googleSignInOptions(this))
-            googleSignInLauncher.launch(client.signInIntent)
         }
-        btnSignOut.setOnClickListener {
-            AuthManager.signOut(this)
-            BackupPinHolder.pin = null
-            refreshAccount()
-            toast("Signed out")
-        }
-        btnSetPin.setOnClickListener { askNewPin() }
+        btnSignIn.setOnClickListener { signIn() }
 
-        switchCloud.isChecked = Prefs.isCloudEnabled(this)
-        switchCloud.setOnCheckedChangeListener { _, v -> Prefs.setCloudEnabled(this, v) }
-        switchLocal.isChecked = Prefs.isLocalAuto(this)
-        switchLocal.setOnCheckedChangeListener { _, v -> Prefs.setLocalAuto(this, v) }
+        findViewById<View>(R.id.rowLogins).setOnClickListener {
+            startActivity(android.content.Intent(this, LoginsActivity::class.java))
+        }
+        findViewById<View>(R.id.rowBackup).setOnClickListener {
+            startActivity(android.content.Intent(this, BackupActivity::class.java))
+        }
+        findViewById<View>(R.id.rowDownloads).setOnClickListener {
+            startActivity(android.content.Intent(this, DownloadsActivity::class.java))
+        }
+        findViewById<View>(R.id.rowPrivacy).setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("কুকি ও ডেটা মুছুন")
+                .setMessage("ব্রাউজিং হিস্ট্রি, কুকি ও সাইট ডেটা মুছে যাবে। সেভ করা লগইন ও বুকমার্ক থাকবে।")
+                .setPositiveButton("মুছুন") { _, _ ->
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        AppDatabase.get(this@SettingsActivity).historyDao().clear()
+                        withContext(Dispatchers.Main) {
+                            CookieManager.getInstance().removeAllCookies(null)
+                            CookieManager.getInstance().flush()
+                            toast("ব্রাউজিং ডেটা মোছা হয়েছে")
+                        }
+                    }
+                }
+                .setNegativeButton("বাতিল", null)
+                .show()
+        }
+
         // Dark mode: until the user toggles, the switch mirrors the system theme.
         switchDarkMode.isChecked = if (Prefs.isDarkModeSet(this)) Prefs.isDarkMode(this) else isSystemDark()
         switchDarkMode.setOnCheckedChangeListener { _, checked ->
@@ -164,47 +151,27 @@ class SettingsActivity : AppCompatActivity() {
             recreate()
         }
 
-        btnBackupNow.setOnClickListener {
-            requirePin { pin ->
-                lifecycleScope.launch {
-                    toast("Backing up…")
-                    val results = withContext(Dispatchers.IO) { backupManager.backupNow(pin) }
-                    val msg = if (results.isEmpty()) "Nothing enabled to back up"
-                    else results.joinToString("\n") { (n, r) -> "$n: ${describe(r)}" }
-                    toast(msg)
-                }
-            }
-        }
-        btnRestoreCloud.setOnClickListener {
-            if (!AuthManager.isFirebaseConfigured(this)) {
-                toast("Firebase not configured yet — add google-services.json (see FIREBASE_SETUP.md) and rebuild")
-                return@setOnClickListener
-            }
-            requirePin { pin ->
-                lifecycleScope.launch {
-                    toast("Restoring from cloud…")
-                    val r = withContext(Dispatchers.IO) { backupManager.restoreFrom(pin, "cloud") }
-                    toast(describe(r))
-                }
-            }
-        }
-        btnRestoreLocal.setOnClickListener {
-            requirePin { pin ->
-                lifecycleScope.launch {
-                    toast("Restoring from local…")
-                    val r = withContext(Dispatchers.IO) { backupManager.restoreFrom(pin, "local") }
-                    toast(describe(r))
-                }
-            }
-        }
-        btnExport.setOnClickListener {
-            val name = "ykbrowser-backup-" +
-                SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".ykb"
-            exportLauncher.launch(name)
-        }
-        btnImport.setOnClickListener { importLauncher.launch(arrayOf("*/*")) }
-
         refreshAccount()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshAccount()
+        lifecycleScope.launch {
+            val count = withContext(Dispatchers.IO) {
+                AppDatabase.get(this@SettingsActivity).loginDao().getAll().size
+            }
+            tvLoginsSub.text = "$count টি সেভ করা"
+        }
+    }
+
+    private fun signIn() {
+        if (!AuthManager.isFirebaseConfigured(this)) {
+            toast("Firebase not configured yet — add google-services.json (see FIREBASE_SETUP.md) and rebuild")
+            return
+        }
+        val client = GoogleSignIn.getClient(this, AuthManager.googleSignInOptions(this))
+        googleSignInLauncher.launch(client.signInIntent)
     }
 
     /** Current system theme (used only until the user picks Dark mode explicitly). */
@@ -215,109 +182,23 @@ class SettingsActivity : AppCompatActivity() {
     private fun refreshAccount() {
         val email = AuthManager.currentEmail()
         val configured = AuthManager.isFirebaseConfigured(this)
-        tvAccount.text = if (email != null) "Signed in as $email" else "Not signed in"
+        if (email != null) {
+            tvAccount.text = email
+            tvAccountSub.text = "সিঙ্ক চালু"
+            avatarLetter.text = email.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+            avatarLetter.visibility = View.VISIBLE
+            ivAccountCheck.visibility = View.VISIBLE
+            btnSignIn.visibility = View.GONE
+        } else {
+            tvAccount.text = "সাইন ইন করুন"
+            tvAccountSub.text = "Google অ্যাকাউন্ট দিয়ে সিঙ্ক করুন"
+            avatarLetter.visibility = View.GONE
+            ivAccountCheck.visibility = View.GONE
+            btnSignIn.visibility = View.VISIBLE
+        }
         tvFirebaseNotice.visibility = if (configured) View.GONE else View.VISIBLE
         btnSignIn.isEnabled = email == null && configured
-        btnSignOut.isEnabled = email != null
-        switchCloud.isEnabled = configured
-        btnRestoreCloud.isEnabled = configured
-        btnSetPin.text = if (Prefs.isPinSet(this)) "Change backup PIN" else "Set backup PIN"
     }
-
-    /** Ensures a PIN is available (in RAM), asking the user when needed. */
-    private fun requirePin(onPin: (String) -> Unit) {
-        BackupPinHolder.pin?.let { onPin(it); return }
-        if (!Prefs.isPinSet(this)) {
-            toast("Set a backup PIN first")
-            askNewPin()
-            return
-        }
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = (24 * resources.displayMetrics.density).toInt()
-            setPadding(pad, pad, pad, pad)
-        }
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            hint = "Backup PIN"
-        }
-        val showPin = CheckBox(this).apply {
-            text = "Show PIN"
-            setOnCheckedChangeListener { _, checked ->
-                input.inputType = if (checked) {
-                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                } else {
-                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                }
-                input.setSelection(input.text.length)
-            }
-        }
-        container.addView(input)
-        container.addView(showPin)
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle("Enter backup PIN")
-            .setView(container)
-            .setPositiveButton("OK", null)
-            .setNegativeButton("Cancel", null)
-            .show()
-        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val pin = input.text.toString()
-            if (pin.isEmpty()) {
-                input.error = "Enter your PIN"
-            } else {
-                BackupPinHolder.pin = pin
-                onPin(pin)
-                dialog.dismiss()
-            }
-        }
-    }
-
-    private fun askNewPin() {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = (24 * resources.displayMetrics.density).toInt()
-            setPadding(pad, pad, pad, pad)
-        }
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            hint = "New PIN (min 4 chars)"
-        }
-        val showPin = CheckBox(this).apply {
-            text = "Show PIN"
-            setOnCheckedChangeListener { _, checked ->
-                input.inputType = if (checked) {
-                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                } else {
-                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                }
-                input.setSelection(input.text.length)
-            }
-        }
-        container.addView(input)
-        container.addView(showPin)
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle("Set backup PIN")
-            .setMessage("This PIN encrypts your vault. Without it nobody — not even the cloud — can read your backup.")
-            .setView(container)
-            .setPositiveButton("Save", null)
-            .setNegativeButton("Cancel", null)
-            .show()
-        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val pin = input.text.toString()
-            if (pin.length < 4) {
-                input.error = "PIN must be at least 4 characters"
-            } else {
-                Prefs.setPinSet(this, true)
-                BackupPinHolder.pin = pin
-                refreshAccount()
-                toast("Backup PIN set")
-                dialog.dismiss()
-            }
-        }
-    }
-
-    private fun describe(r: BackupResult): String =
-        if (r is BackupResult.Success) "OK" else (r as BackupResult.Error).message
 
     private fun toast(msg: String) =
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()

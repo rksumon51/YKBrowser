@@ -16,7 +16,7 @@
 
     <!-- Component sizes -->
     <dimen name="toolbar_height">56dp</dimen>
-    <dimen name="omnibox_height">48dp</dimen>
+    <dimen name="omnibox_height">40dp</dimen>
     <dimen name="tab_strip_height">72dp</dimen>
     <dimen name="search_bar_height">54dp</dimen>
     <dimen name="avatar_size">32dp</dimen>

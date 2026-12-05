@@ -1,10 +1,14 @@
 package com.yk.browser.ui
 
+import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.core.content.ContextCompat
+import com.yk.browser.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -31,6 +35,32 @@ object FaviconLoader {
 
     fun hostOf(url: String): String =
         Uri.parse(url).host?.removePrefix("www.") ?: url
+
+    /**
+     * Favicon placeholder colours: a letter avatar tinted by a domain hash,
+     * one of 5 (background, text) pairs from the design tokens. The same
+     * palette is used by home.html for its shortcut placeholders.
+     */
+    private val placeholderVariants = listOf(
+        R.color.browser_primary_container to R.color.browser_on_primary_container,
+        R.color.browser_error_container to R.color.browser_error,
+        R.color.browser_success_container to R.color.browser_success,
+        R.color.browser_warning_container to R.color.browser_warning_text,
+        R.color.browser_surface_container_high to R.color.browser_text_primary
+    )
+
+    fun placeholderColors(host: String): Pair<Int, Int> {
+        val index = (host.lowercase().hashCode() and Int.MAX_VALUE) % placeholderVariants.size
+        return placeholderVariants[index]
+    }
+
+    /** Tints a letter avatar with the placeholder colours for [host]. */
+    fun applyPlaceholder(context: Context, letterView: TextView, host: String) {
+        val (bgRes, fgRes) = placeholderColors(host)
+        letterView.backgroundTintList =
+            ColorStateList.valueOf(ContextCompat.getColor(context, bgRes))
+        letterView.setTextColor(ContextCompat.getColor(context, fgRes))
+    }
 
     /**
      * Tries to show [imageView] with the site's favicon; leaves [fallback]

@@ -68,6 +68,9 @@ interface HistoryDao {
     @Insert
     suspend fun insert(entry: HistoryEntry)
 
+    @Delete
+    suspend fun delete(entry: HistoryEntry)
+
     @Query("DELETE FROM history")
     suspend fun clear()
 }

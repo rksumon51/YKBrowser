@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:background="@drawable/bg_tab_card"
+    android:layout_margin="4dp">
+
+    <!-- Card header: 32dp, favicon + title + close -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="32dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:paddingStart="8dp"
+        android:paddingEnd="4dp">
+
+        <ImageView
+            android:id="@+id/tabCardFavicon"
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:scaleType="fitCenter"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/tabCardLetter"
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:gravity="center"
+            android:background="@drawable/bg_favicon_circle"
+            android:textColor="@color/browser_text_primary"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tabCardTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="8dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/browser_text_primary"
+            android:textSize="13sp" />
+
+        <ImageButton
+            android:id="@+id/tabCardClose"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Close tab"
+            android:src="@drawable/ic_close"
+            android:tint="@color/browser_text_secondary" />
+
+    </LinearLayout>
+
+    <!-- Page thumbnail (empty surface_container box when none) -->
+    <ImageView
+        android:id="@+id/tabCardThumb"
+        android:layout_width="match_parent"
+        android:layout_height="120dp"
+        android:background="@color/browser_surface_container"
+        android:scaleType="centerCrop" />
+
+</LinearLayout>

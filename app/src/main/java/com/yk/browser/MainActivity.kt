@@ -1,37 +1,57 @@
 package com.yk.browser
 
 import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
-import android.text.TextUtils
-import android.util.TypedValue
+import android.os.Environment
+import android.speech.RecognizerIntent
 import android.text.InputType
+import android.util.TypedValue
 import android.view.Gravity
+import android.view.LayoutInflater
 import android.view.View
+import android.view.inputmethod.InputMethodManager
+import android.webkit.CookieManager
+import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.webkit.CookieManager
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
-import android.widget.ScrollView
+import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
-import com.google.android.material.button.MaterialButton
-import com.google.android.material.bottomsheet.BottomSheetDialog
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import com.google.android.material.progressindicator.LinearProgressIndicator
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.content.ContextCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.yk.browser.auth.AuthManager
 import com.yk.browser.backup.BackupManager
 import com.yk.browser.backup.BackupPinHolder
@@ -45,9 +65,12 @@ import com.yk.browser.data.SavedLogin
 import com.yk.browser.data.SessionCookie
 import com.yk.browser.sync.SyncScheduler
 import com.yk.browser.ui.BookmarksActivity
+import com.yk.browser.ui.DownloadsActivity
 import com.yk.browser.ui.HistoryActivity
 import com.yk.browser.ui.LoginsActivity
 import com.yk.browser.ui.SettingsActivity
+import com.yk.browser.ui.TabCardAdapter
+import com.yk.browser.ui.TabCardData
 import com.yk.browser.web.CookieBackupHelper
 import com.yk.browser.web.LOGIN_CAPTURE_JS
 import com.yk.browser.web.LoginCaptureJs
@@ -64,25 +87,68 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabCountView: TextView
     private lateinit var addressBar: EditText
     private lateinit var progress: LinearProgressIndicator
-    private lateinit var backButton: ImageButton
-    private lateinit var forwardButton: ImageButton
+    private lateinit var lockIcon: ImageView
+    private lateinit var keyIcon: ImageView
+    private lateinit var avatarLetter: TextView
+    private lateinit var avatarPerson: ImageView
+    private lateinit var toolbar: View
+    private lateinit var omnibox: View
+    private lateinit var tabButtonBadge: View
     private val db by lazy { AppDatabase.get(this) }
 
-    /** Per-tab favicons captured from the WebViews (real site icons for the tab strip). */
+    /** Per-tab favicons captured from the WebViews (real site icons for the tab switcher). */
     private val faviconMap = mutableMapOf<WebView, Bitmap>()
+
+    /** Tab thumbnails: 1/3-scale captures, normal tabs only (never incognito). */
+    private val thumbMap = mutableMapOf<WebView, Bitmap>()
 
     /** Unlimited tabs: every tab is its own WebView; no cap on the count. */
     private val tabs = mutableListOf<WebView>()
     private var currentTabIndex = 0
     private lateinit var tabContainer: FrameLayout
-    private lateinit var tabStripItems: LinearLayout
+
+    /** WebViews that are incognito tabs (separate profile, never saved/restored). */
+    private val incognitoTabs = mutableSetOf<WebView>()
+
+    /** Tabs with Desktop-site mode on (per-tab User-Agent switch). */
+    private val desktopTabs = mutableSetOf<WebView>()
+
+    /** The stock mobile User-Agent, captured before any desktop switch. */
+    private var defaultUserAgent: String? = null
+
+    /** True when this device's WebView supports true multi-profile incognito. */
+    private var incognitoSupported = false
+
+    /** Find-in-page bar + tab-switcher overlay views. */
+    private lateinit var findBar: View
+    private lateinit var findInput: EditText
+    private lateinit var findCount: TextView
+    private lateinit var tabSwitcherOverlay: View
+    private lateinit var tabGrid: RecyclerView
+    private lateinit var switcherTabCount: TextView
+    private lateinit var switcherNormalUnderline: View
+    private lateinit var switcherIncognitoUnderline: View
+    private lateinit var switcherIncognitoToggle: View
+    private var showingIncognitoList = false
+    private lateinit var tabCardAdapter: TabCardAdapter
+
+    private var menuPopup: PopupWindow? = null
+    private var accountPopup: PopupWindow? = null
 
     /** Login attempt waiting for success confirmation. No popup — auto-saves only if login succeeds. */
     private var pendingLogin: PendingLogin? = null
 
     companion object {
         const val HOME_URL = "file:///android_asset/home.html"
+        const val INCOGNITO_URL = "file:///android_asset/incognito.html"
+        const val INCOGNITO_PROFILE = "incognito"
+        const val DESKTOP_USER_AGENT =
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        const val INCOGNITO_BG = "#202124"
+        const val INCOGNITO_OMNIBOX = "#3C4043"
+        const val INCOGNITO_TEXT = "#E8EAED"
     }
+
     private data class PendingLogin(
         val host: String,
         val username: String,
@@ -108,25 +174,63 @@ class MainActivity : AppCompatActivity() {
         return tv.data
     }
 
-    /** Back/Forward buttons: proper enabled + dimmed state (Material disabled = 38% alpha). */
-    private fun updateNavButtons() {
-        backButton.isEnabled = webview.canGoBack()
-        forwardButton.isEnabled = webview.canGoForward()
-        backButton.alpha = if (webview.canGoBack()) 1f else 0.38f
-        forwardButton.alpha = if (webview.canGoForward()) 1f else 0.38f
-    }
+    private fun isIncognito(web: WebView): Boolean = incognitoTabs.contains(web)
+    private fun isCurrentIncognito(): Boolean = isIncognito(webview)
+
+    private val voiceSearchLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode != RESULT_OK) return@registerForActivityResult
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()?.trim().takeIf { !it.isNullOrEmpty() } ?: return@registerForActivityResult
+            // Only the home page has the search box (id "q" + doSearch()).
+            val escaped = spoken.replace("\\", "\\\\").replace("'", "\\'")
+            webview.evaluateJavascript(
+                "(function(){var i=document.getElementById('q');" +
+                    "if(i){i.value='$escaped';doSearch();}})();",
+                null
+            )
+        }
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* download works either way */ }
 
     /** Account sheet: shows sign-in state; opens Settings to manage the account. */
     private fun showAccountMenu(anchor: View) {
+        accountPopup?.dismiss()
         val email = AuthManager.currentEmail()
-        PopupMenu(this, anchor).apply {
-            menu.add(if (email != null) "Signed in as $email" else "Not signed in").isEnabled = false
-            menu.add("Manage account")
-            setOnMenuItemClickListener {
-                startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
-                true
-            }
-        }.show()
+        val root = LayoutInflater.from(this).inflate(R.layout.popup_account_menu, null)
+        root.findViewById<TextView>(R.id.accountEmail).text =
+            if (email != null) "Signed in as $email" else "Not signed in"
+        root.findViewById<View>(R.id.accountManage).setOnClickListener {
+            accountPopup?.dismiss()
+            startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+        }
+        val popup = PopupWindow(
+            root,
+            dp(280),
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            true
+        )
+        popup.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        popup.isOutsideTouchable = true
+        accountPopup = popup
+        popup.showAsDropDown(anchor, 0, 8, Gravity.END)
+    }
+
+    /** Updates the profile avatar: first letter of the signed-in email, or a person icon. */
+    private fun updateAvatar() {
+        val email = AuthManager.currentEmail()
+        if (email != null) {
+            avatarLetter.text = email.firstOrNull()?.uppercaseChar()?.toString() ?: "?"
+            avatarLetter.backgroundTintList = android.content.res.ColorStateList.valueOf(
+                ContextCompat.getColor(this, R.color.browser_primary_container))
+            avatarLetter.visibility = View.VISIBLE
+            avatarPerson.visibility = View.GONE
+        } else {
+            avatarLetter.visibility = View.GONE
+            avatarPerson.visibility = View.VISIBLE
+        }
     }
 
     /** Toggles a bookmark for the current page (adds it, or removes it if already saved). */
@@ -165,24 +269,87 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        incognitoSupported = try {
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        } catch (e: Exception) {
+            false
+        }
+
         webview = findViewById(R.id.webview)
         addressBar = findViewById(R.id.addressBar)
         progress = findViewById(R.id.progress)
         tabCountView = findViewById(R.id.tabCount)
-        backButton = findViewById(R.id.backButton)
-        forwardButton = findViewById(R.id.forwardButton)
+        lockIcon = findViewById(R.id.lockIcon)
+        keyIcon = findViewById(R.id.keyIcon)
+        avatarLetter = findViewById(R.id.avatarLetter)
+        avatarPerson = findViewById(R.id.avatarPerson)
+        toolbar = findViewById(R.id.toolbar)
+        omnibox = findViewById(R.id.omnibox)
+        tabButtonBadge = findViewById(R.id.tabButtonBadge)
+        findBar = findViewById(R.id.findBar)
+        findInput = findViewById(R.id.findInput)
+        findCount = findViewById(R.id.findCount)
+        tabSwitcherOverlay = findViewById(R.id.tabSwitcherOverlay)
+        tabGrid = findViewById(R.id.tabGrid)
+        switcherTabCount = findViewById(R.id.switcherTabCount)
+        switcherNormalUnderline = findViewById(R.id.switcherNormalUnderline)
+        switcherIncognitoUnderline = findViewById(R.id.switcherIncognitoUnderline)
+        switcherIncognitoToggle = findViewById(R.id.switcherIncognitoToggle)
+
         val menuButton: ImageButton = findViewById(R.id.menuButton)
-        val tabButton: android.widget.FrameLayout = findViewById(R.id.tabButton)
-        val newTabButton: ImageButton = findViewById(R.id.newTabButton)
-        val profileAvatar: ImageView = findViewById(R.id.profileAvatar)
+        val tabButton: FrameLayout = findViewById(R.id.tabButton)
+        val profileAvatar: FrameLayout = findViewById(R.id.profileAvatar)
 
         tabContainer = findViewById(R.id.tabContainer)
-        tabStripItems = findViewById(R.id.tabStripItems)
+
+        // Tab switcher grid (2 columns, full-screen overlay).
+        tabGrid.layoutManager = GridLayoutManager(this, 2)
+        tabCardAdapter = TabCardAdapter(
+            onOpen = { index -> switchToTab(index); hideTabSwitcher() },
+            onClose = { index -> closeTab(index); refreshTabSwitcher() }
+        )
+        tabGrid.adapter = tabCardAdapter
+        findViewById<View>(R.id.switcherNormalToggle).setOnClickListener {
+            showingIncognitoList = false
+            refreshTabSwitcher()
+        }
+        switcherIncognitoToggle.setOnClickListener {
+            showingIncognitoList = true
+            refreshTabSwitcher()
+        }
+        switcherIncognitoToggle.visibility = if (incognitoSupported) View.VISIBLE else View.GONE
+        if (!incognitoSupported) {
+            // The toggle sits in a wrapper row with its underline: hide the
+            // whole wrapper so no blank half-row remains.
+            (switcherIncognitoToggle.parent as? View)?.visibility = View.GONE
+        }
+        findViewById<View>(R.id.fabNewTab).setOnClickListener {
+            createNewTab(showingIncognitoList)
+            hideTabSwitcher()
+        }
+
+        // Find-in-page bar.
+        findInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                val q = s?.toString() ?: ""
+                if (q.isEmpty()) {
+                    webview.clearMatches()
+                    findCount.text = "0/0"
+                } else {
+                    webview.findAllAsync(q)
+                }
+            }
+        })
+        findViewById<ImageButton>(R.id.findPrev).setOnClickListener { webview.findNext(false) }
+        findViewById<ImageButton>(R.id.findNext).setOnClickListener { webview.findNext(true) }
+        findViewById<ImageButton>(R.id.findClose).setOnClickListener { hideFindBar() }
 
         // Initialize first tab
         val initialWebView = findViewById<WebView>(R.id.webview)
         tabs.add(initialWebView)
-        setupWebView(initialWebView)
+        setupWebView(initialWebView, incognito = false)
 
         // Restore previously open tabs (unlimited tabs survive app restarts);
         // only the active tab loads immediately, the rest load on first switch.
@@ -196,7 +363,7 @@ class MainActivity : AppCompatActivity() {
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
-                setupWebView(wv)
+                setupWebView(wv, incognito = false)
                 wv.tag = urls[i]
                 tabs.add(wv)
                 tabContainer.addView(wv)
@@ -204,17 +371,13 @@ class MainActivity : AppCompatActivity() {
             switchToTab(current)
         } else {
             if (savedInstanceState == null) webview.loadUrl(homeUrl())
-            updateTabStrip()
+            updateTabCount()
         }
 
         tabButton.setOnClickListener { showTabSwitcher() }
-        newTabButton.setOnClickListener { createNewTab() }
         profileAvatar.setOnClickListener { showAccountMenu(profileAvatar) }
-        findViewById<ImageButton>(R.id.expandTabsButton)?.setOnClickListener { showTabSwitcher() }
 
         addressBar.setOnEditorActionListener { _, _, _ -> loadFromBar(); true }
-        backButton.setOnClickListener { if (webview.canGoBack()) webview.goBack() }
-        forwardButton.setOnClickListener { if (webview.canGoForward()) webview.goForward() }
         menuButton.setOnClickListener { showMenu(menuButton) }
 
         SyncScheduler.schedule(this)
@@ -224,6 +387,18 @@ class MainActivity : AppCompatActivity() {
         intent?.data?.toString()?.takeIf { it.isNotBlank() }?.let { webview.loadUrl(it) }
     }
 
+    override fun onResume() {
+        super.onResume()
+        updateAvatar()
+        updateToolbarForCurrentTab()
+    }
+
+    override fun onDestroy() {
+        menuPopup?.dismiss()
+        accountPopup?.dismiss()
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -231,7 +406,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled", "AddJavascriptInterface")
-    private fun setupWebView(web: WebView) {
+    private fun setupWebView(web: WebView, incognito: Boolean) {
+        if (incognito && incognitoSupported) {
+            // True incognito: its own profile (own cookies/storage). Must be set
+            // before the WebView loads anything.
+            try {
+                WebViewCompat.setProfile(web, INCOGNITO_PROFILE)
+            } catch (e: Exception) {
+                // Fall through with a plain WebView; the tab is still gated
+                // (no history/login/cookie capture) by the isIncognito checks.
+            }
+        }
+        if (defaultUserAgent == null) {
+            defaultUserAgent = web.settings.userAgentString
+        }
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true
         web.settings.mediaPlaybackRequiresUserGesture = false
@@ -239,14 +427,36 @@ class MainActivity : AppCompatActivity() {
         web.settings.loadWithOverviewMode = true
         CookieManager.getInstance().setAcceptCookie(true)
 
-        web.addJavascriptInterface(
-            LoginCaptureJs(
-                onCapture = { host, user, pass -> runOnUiThread { onLoginAttempt(host, user, pass) } },
-                onSuccess = { host, user, pass -> runOnUiThread { onLoginSucceeded(host, user, pass) } }
-            ),
-            "AndroidLoginCapture"
-        )
-        web.addJavascriptInterface(HomeJs(db), "AndroidHome")
+        // Login capture runs only on normal tabs, and only while auto-save is on.
+        if (!incognito && Prefs.isLoginAutoSave(this)) {
+            web.addJavascriptInterface(
+                LoginCaptureJs(
+                    onCapture = { host, user, pass -> runOnUiThread { onLoginAttempt(host, user, pass) } },
+                    onSuccess = { host, user, pass -> runOnUiThread { onLoginSucceeded(host, user, pass) } }
+                ),
+                "AndroidLoginCapture"
+            )
+        }
+        if (!incognito) {
+            web.addJavascriptInterface(
+                HomeJs(db, this) { startVoiceSearch() },
+                "AndroidHome"
+            )
+        }
+
+        web.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            startDownload(url, userAgent, contentDisposition, mimeType, incognito)
+        }
+
+        web.setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
+            if (web == webview) {
+                findCount.text = if (numberOfMatches > 0) {
+                    "${activeMatchOrdinal + 1}/$numberOfMatches"
+                } else {
+                    "0/0"
+                }
+            }
+        }
 
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -255,44 +465,44 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                if (view == webview) updateNavButtons()
                 favicon?.let { faviconMap[view] = it }
+                if (view == webview) updateToolbarForCurrentTab()
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 val isHome = url.startsWith("file:///android_asset/")
-                if (isHome) {
-                    addressBar.setText("")
-                } else {
-                    addressBar.setText(url)
+                if (view == webview) {
+                    if (isHome) addressBar.setText("") else addressBar.setText(url)
+                    updateToolbarForCurrentTab()
                 }
-                if (!isHome) {
-                    view.evaluateJavascript(LOGIN_CAPTURE_JS, null)
+                if (!isHome && !isIncognito(view)) {
+                    if (Prefs.isLoginAutoSave(this@MainActivity)) {
+                        view.evaluateJavascript(LOGIN_CAPTURE_JS, null)
+                    }
                     lifecycleScope.launch { recordVisit(view.title ?: url, url) }
-                }
-                checkPendingLoginAfterNavigation(url)
-                if (isHome) return
-                // Auto-fill saved login for this host
-                lifecycleScope.launch {
-                    try {
-                        val host = android.net.Uri.parse(url).host ?: return@launch
-                        val saved = withContext(Dispatchers.IO) { db.loginDao().findByHost(host) }
-                        if (saved != null) {
-                            val password = withContext(Dispatchers.IO) {
-                                CryptoManager.decrypt(saved.passwordEncrypted)
+                    checkPendingLoginAfterNavigation(view, url)
+                    // Auto-fill saved login for this host
+                    lifecycleScope.launch {
+                        try {
+                            val host = Uri.parse(url).host ?: return@launch
+                            val saved = withContext(Dispatchers.IO) { db.loginDao().findByHost(host) }
+                            if (saved != null) {
+                                val password = withContext(Dispatchers.IO) {
+                                    CryptoManager.decrypt(saved.passwordEncrypted)
+                                }
+                                view.evaluateJavascript(
+                                    buildAutofillJs(saved.username, password), null)
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(this@MainActivity,
+                                        "Login auto-filled for $host", Toast.LENGTH_SHORT).show()
+                                }
                             }
-                            view.evaluateJavascript(
-                                buildAutofillJs(saved.username, password), null)
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(this@MainActivity,
-                                    "Login auto-filled for $host", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    } catch (e: Exception) { /* skip */ }
+                        } catch (e: Exception) { /* skip */ }
+                    }
                 }
+                if (!isIncognito(view)) captureThumbnail(view)
                 view.favicon?.let { faviconMap[view] = it }
-                updateNavButtons()
-                updateTabStrip()
+                updateTabCount()
                 saveTabs()
             }
         }
@@ -301,7 +511,7 @@ class MainActivity : AppCompatActivity() {
             override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
                 if (icon != null) {
                     faviconMap[view] = icon
-                    updateTabStrip()
+                    if (tabSwitcherOverlay.visibility == View.VISIBLE) refreshTabSwitcher()
                 }
             }
 
@@ -315,21 +525,97 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun createNewTab() {
+    /** 1/3-scale thumbnail of a normal tab for the tab switcher grid. */
+    private fun captureThumbnail(web: WebView) {
+        try {
+            val w = (web.width / 3).coerceAtLeast(1)
+            val h = (web.height / 3).coerceAtLeast(1)
+            if (w < 10 || h < 10) return
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
+            val canvas = Canvas(bmp)
+            canvas.scale(1f / 3f, 1f / 3f)
+            web.draw(canvas)
+            thumbMap[web] = bmp
+        } catch (e: Exception) { /* skip */ }
+    }
+
+    /** Toolbar state for the current tab: lock/eye icon, green saved-login key, incognito chrome. */
+    private fun updateToolbarForCurrentTab() {
+        val incognito = isCurrentIncognito()
+        val url = webview.url ?: ""
+        val isHome = url.startsWith("file:///android_asset/")
+        // Incognito chrome: whole window goes dark.
+        if (incognito) {
+            toolbar.setBackgroundColor(Color.parseColor(INCOGNITO_BG))
+            omnibox.setBackgroundResource(R.drawable.bg_omnibox_incognito)
+            tabButtonBadge.setBackgroundResource(R.drawable.bg_tab_badge_incognito)
+            addressBar.setTextColor(Color.parseColor(INCOGNITO_TEXT))
+            addressBar.setHintTextColor(Color.parseColor("#9AA0A6"))
+            lockIcon.setColorFilter(Color.parseColor(INCOGNITO_TEXT))
+            window.statusBarColor = Color.parseColor(INCOGNITO_BG)
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            toolbar.setBackgroundColor(
+                ContextCompat.getColor(this, R.color.browser_bg))
+            omnibox.setBackgroundResource(R.drawable.bg_omnibox)
+            tabButtonBadge.setBackgroundResource(R.drawable.bg_tab_badge)
+            addressBar.setTextColor(resolveColor(android.R.attr.textColorPrimary))
+            addressBar.setHintTextColor(resolveColor(android.R.attr.textColorSecondary))
+            lockIcon.setColorFilter(resolveColor(android.R.attr.textColorSecondary))
+            window.statusBarColor = ContextCompat.getColor(this, R.color.browser_bg)
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        // Left icon: eye-off in incognito, lock on https, search otherwise.
+        lockIcon.setImageResource(
+            when {
+                incognito -> R.drawable.ic_eye_off
+                url.startsWith("https://") -> R.drawable.ic_lock
+                else -> R.drawable.ic_search
+            }
+        )
+        // Green key: silent mark that this site has a saved login (normal tabs only).
+        if (incognito || isHome || url.isBlank()) {
+            keyIcon.visibility = View.GONE
+        } else {
+            val host = try { Uri.parse(url).host } catch (e: Exception) { null }
+            val checkUrl = url
+            if (host != null) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val hasLogin = db.loginDao().findByHost(host) != null
+                    withContext(Dispatchers.Main) {
+                        if (webview.url == checkUrl) {
+                            keyIcon.visibility = if (hasLogin) View.VISIBLE else View.GONE
+                        }
+                    }
+                }
+            } else {
+                keyIcon.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun createNewTab(incognito: Boolean = false) {
+        if (incognito && !incognitoSupported) {
+            Toast.makeText(this, "এই ডিভাইসে ইনকগনিটো সমর্থিত নয়", Toast.LENGTH_SHORT).show()
+            return
+        }
         val newWebView = WebView(this)
         newWebView.layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
         )
-        setupWebView(newWebView)
+        if (incognito) incognitoTabs.add(newWebView)
+        setupWebView(newWebView, incognito)
         tabs.add(newWebView)
         tabContainer.addView(newWebView)
         switchToTab(tabs.size - 1)
-        newWebView.loadUrl(homeUrl())
+        newWebView.loadUrl(if (incognito) INCOGNITO_URL else homeUrl())
     }
 
     private fun switchToTab(index: Int) {
         if (index < 0 || index >= tabs.size) return
+        // Capture the outgoing tab's thumbnail before hiding it.
+        if (!isIncognito(webview)) captureThumbnail(webview)
         currentTabIndex = index
         webview = tabs[index]
         for (i in tabs.indices) {
@@ -348,16 +634,18 @@ class MainActivity : AppCompatActivity() {
             addressBar.setText("")
         }
         progress.visibility = View.GONE
-        updateNavButtons()
-        updateTabStrip()
+        hideFindBar()
+        updateToolbarForCurrentTab()
+        updateTabCount()
         saveTabs()
     }
 
     private fun closeTab(index: Int) {
         if (index < 0 || index >= tabs.size) return
+        val wasIncognito = isIncognito(tabs[index])
         if (tabs.size <= 1) {
             // Don't close last tab, just load home
-            webview.loadUrl(homeUrl())
+            webview.loadUrl(if (wasIncognito) INCOGNITO_URL else homeUrl())
             saveTabs()
             return
         }
@@ -366,221 +654,89 @@ class MainActivity : AppCompatActivity() {
         wv.stopLoading()
         wv.destroy()
         tabs.removeAt(index)
+        incognitoTabs.remove(wv)
+        desktopTabs.remove(wv)
+        thumbMap.remove(wv)
+        faviconMap.remove(wv)
         if (index < currentTabIndex) currentTabIndex--
         if (currentTabIndex >= tabs.size) currentTabIndex = tabs.size - 1
         switchToTab(currentTabIndex)
-    }
-
-    private fun updateTabStrip() {
-        tabCountView.text = tabs.size.toString()
-        tabStripItems.removeAllViews()
-        for (i in tabs.indices) {
-            val tabView = createTabStripItem(i)
-            tabStripItems.addView(tabView)
+        // Last incognito tab closed: wipe the whole incognito profile.
+        if (wasIncognito && incognitoTabs.isEmpty() && incognitoSupported) {
+            try {
+                ProfileStore.getInstance().deleteProfile(
+                    INCOGNITO_PROFILE,
+                    ContextCompat.getMainExecutor(this)
+                ) { /* result ignored */ }
+            } catch (e: Exception) { /* skip */ }
         }
     }
 
-    private fun createTabStripItem(index: Int): View {
-        val isActive = index == currentTabIndex
-        val wv = tabs[index]
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            val pad = dp(8)
-            setPadding(pad, pad, pad, pad)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                dp(44)
-            ).apply { marginEnd = dp(6) }
-            setBackgroundResource(
-                if (isActive) R.drawable.bg_tab_chip_active else android.R.color.transparent
-            )
-            isClickable = true
-            isFocusable = true
+    /** Toolbar badge = number of NORMAL tabs (Chrome behaviour). */
+    private fun updateTabCount() {
+        val normalCount = tabs.count { !isIncognito(it) }
+        tabCountView.text = normalCount.toString()
+        if (::switcherTabCount.isInitialized) {
+            switcherTabCount.text = normalCount.toString()
         }
-        // Favicon (real site icon from the WebView) or first-letter fallback.
-        val icon = faviconMap[wv]
-        if (icon != null) {
-            val fav = ImageView(this).apply {
-                setImageBitmap(icon)
-                val size = dp(20)
-                layoutParams = LinearLayout.LayoutParams(size, size).apply {
-                    marginEnd = dp(6)
-                }
-            }
-            container.addView(fav)
-        } else {
-            val letter = (wv.title?.takeIf { it.isNotBlank() } ?: wv.url ?: "N")
-                .firstOrNull()?.uppercaseChar()?.toString() ?: "N"
-            val fallback = TextView(this).apply {
-                text = letter
-                gravity = Gravity.CENTER
-                setTextColor(resolveColor(android.R.attr.textColorSecondary))
-                textSize = 12f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                val size = dp(20)
-                layoutParams = LinearLayout.LayoutParams(size, size).apply {
-                    marginEnd = dp(6)
-                }
-                setBackgroundResource(R.drawable.bg_favicon_circle)
-            }
-            container.addView(fallback)
-        }
-        val label = TextView(this).apply {
-            text = wv.title?.takeIf { it.isNotBlank() } ?: "New tab"
-            setTextColor(resolveColor(android.R.attr.textColorPrimary))
-            textSize = 13f
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(dp(96), LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
-        val closeBtn = ImageButton(this).apply {
-            setImageResource(R.drawable.ic_close)
-            setColorFilter(resolveColor(android.R.attr.textColorSecondary))
-            background = null
-            val size = dp(32)
-            layoutParams = LinearLayout.LayoutParams(size, size)
-            setOnClickListener { closeTab(index) }
-        }
-        container.addView(label)
-        container.addView(closeBtn)
-        container.setOnClickListener { switchToTab(index) }
-        return container
     }
 
-    /** Real tab switcher: scrollable cards for ALL open tabs (no cap), tap to switch,
-     *  X to close, "+ New tab" to open one more. */
+    // ---- Tab switcher (full-screen overlay) ----
+
     private fun showTabSwitcher() {
-        val sheet = BottomSheetDialog(this)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            val pad = dp(16)
-            setPadding(pad, pad, pad, pad)
-        }
-        val title = TextView(this).apply {
-            text = "${tabs.size} tabs open"
-            setTextColor(resolveColor(android.R.attr.textColorPrimary))
-            textSize = 18f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            setPadding(0, 0, 0, dp(12))
-        }
-        root.addView(title)
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(360)
+        showingIncognitoList = isCurrentIncognito()
+        tabSwitcherOverlay.visibility = View.VISIBLE
+        refreshTabSwitcher()
+    }
+
+    private fun hideTabSwitcher() {
+        tabSwitcherOverlay.visibility = View.GONE
+    }
+
+    private fun refreshTabSwitcher() {
+        if (tabSwitcherOverlay.visibility != View.VISIBLE) return
+        switcherNormalUnderline.visibility =
+            if (showingIncognitoList) View.INVISIBLE else View.VISIBLE
+        switcherIncognitoUnderline.visibility =
+            if (showingIncognitoList) View.VISIBLE else View.INVISIBLE
+        val indices = tabs.indices.filter { isIncognito(tabs[it]) == showingIncognitoList }
+        val data = indices.map { i ->
+            val wv = tabs[i]
+            val rawTitle = wv.title?.takeIf { it.isNotBlank() }
+                ?: wv.url?.takeIf { it.isNotBlank() }
+                ?: (wv.tag as? String)?.takeIf { it.isNotBlank() }
+                ?: "New tab"
+            TabCardData(
+                index = i,
+                title = rawTitle,
+                url = wv.url ?: (wv.tag as? String) ?: "",
+                favicon = faviconMap[wv],
+                letter = (rawTitle.firstOrNull()?.uppercaseChar()?.toString() ?: "N"),
+                thumb = thumbMap[wv],
+                isCurrent = i == currentTabIndex
             )
         }
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        for (i in tabs.indices) {
-            val wv = tabs[i]
-            val isActive = i == currentTabIndex
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                val pad = dp(12)
-                setPadding(pad, pad, pad, pad)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
-                setBackgroundResource(
-                    if (isActive) R.drawable.bg_tab_chip_active else android.R.color.transparent
-                )
-                isClickable = true
-                isFocusable = true
-            }
-            // Favicon or first-letter fallback.
-            val icon = faviconMap[wv]
-            if (icon != null) {
-                val fav = ImageView(this).apply {
-                    setImageBitmap(icon)
-                    val size = dp(32)
-                    layoutParams = LinearLayout.LayoutParams(size, size).apply {
-                        marginEnd = dp(12)
-                    }
-                }
-                row.addView(fav)
-            } else {
-                val letter = (wv.title?.takeIf { it.isNotBlank() } ?: wv.url ?: "N")
-                    .firstOrNull()?.uppercaseChar()?.toString() ?: "N"
-                val fallback = TextView(this).apply {
-                    text = letter
-                    gravity = Gravity.CENTER
-                    setTextColor(resolveColor(android.R.attr.textColorSecondary))
-                    textSize = 14f
-                    setTypeface(null, android.graphics.Typeface.BOLD)
-                    val size = dp(32)
-                    layoutParams = LinearLayout.LayoutParams(size, size).apply {
-                        marginEnd = dp(12)
-                    }
-                    setBackgroundResource(R.drawable.bg_favicon_circle)
-                }
-                row.addView(fallback)
-            }
-            val texts = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val titleView = TextView(this).apply {
-                text = wv.title?.takeIf { it.isNotBlank() }
-                    ?: wv.url?.takeIf { it.isNotBlank() }
-                    ?: (wv.tag as? String)?.takeIf { it.isNotBlank() }
-                    ?: "New tab"
-                setTextColor(resolveColor(android.R.attr.textColorPrimary))
-                textSize = 15f
-                setTypeface(
-                    null,
-                    if (isActive) android.graphics.Typeface.BOLD
-                    else android.graphics.Typeface.NORMAL
-                )
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            val rawUrl = wv.url ?: (wv.tag as? String) ?: "New tab"
-            val urlView = TextView(this).apply {
-                text = if (rawUrl.startsWith("file:///android_asset/")) "New tab" else rawUrl
-                setTextColor(resolveColor(android.R.attr.textColorSecondary))
-                textSize = 12f
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            }
-            texts.addView(titleView)
-            texts.addView(urlView)
-            val closeBtn = ImageButton(this).apply {
-                setImageResource(R.drawable.ic_close)
-                setColorFilter(resolveColor(android.R.attr.textColorSecondary))
-                background = null
-                val size = dp(40)
-                layoutParams = LinearLayout.LayoutParams(size, size)
-                setOnClickListener { closeTab(i); sheet.dismiss() }
-            }
-            row.addView(texts)
-            row.addView(closeBtn)
-            row.setOnClickListener { switchToTab(i); sheet.dismiss() }
-            list.addView(row)
-        }
-        scroll.addView(list)
-        root.addView(scroll)
-        val newTabBtn = MaterialButton(this).apply {
-            text = "+ New tab"
-            setOnClickListener { createNewTab(); sheet.dismiss() }
-        }
-        root.addView(newTabBtn)
-        sheet.setContentView(root)
-        sheet.show()
+        tabCardAdapter.submit(data)
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    /** Persists open-tab URLs so unlimited tabs survive an app restart. */
+    /** Persists open-tab URLs so unlimited tabs survive an app restart (normal tabs only). */
     private fun saveTabs() {
-        val urls = tabs.map { stripThemeParam(it.url ?: (it.tag as? String) ?: HOME_URL) }
-        Prefs.saveOpenTabs(this, urls, currentTabIndex)
+        val normalTabs = tabs.filter { !isIncognito(it) }
+        val urls = normalTabs.map { stripThemeParam(it.url ?: (it.tag as? String) ?: HOME_URL) }
+        val current = if (isCurrentIncognito()) 0
+        else normalTabs.indexOf(webview).coerceIn(0, (urls.size - 1).coerceAtLeast(0))
+        Prefs.saveOpenTabs(this, urls, current)
     }
 
     override fun onBackPressed() {
-        if (webview.canGoBack()) webview.goBack() else super.onBackPressed()
+        when {
+            tabSwitcherOverlay.visibility == View.VISIBLE -> hideTabSwitcher()
+            findBar.visibility == View.VISIBLE -> hideFindBar()
+            webview.canGoBack() -> webview.goBack()
+            else -> super.onBackPressed()
+        }
     }
 
     private fun loadFromBar() {
@@ -593,59 +749,208 @@ class MainActivity : AppCompatActivity() {
         webview.loadUrl(input)
     }
 
-    /** Browser menu as a bottom sheet: icon + label rows, every action real. */
+    // ---- ⋮ menu (PopupWindow) ----
+
+    /** Browser menu: top icon row + 9 items, every action real. */
     private fun showMenu(anchor: View) {
-        val items = listOf(
-            R.drawable.ic_bookmark_border to "Bookmark this page",
-            R.drawable.ic_history to "History",
-            R.drawable.ic_bookmark to "Bookmarks",
-            R.drawable.ic_lock to "Saved logins",
-            R.drawable.ic_upload to "Backup now",
-            R.drawable.ic_settings to "Settings"
-        )
-        val dialog = BottomSheetDialog(this)
-        val list = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(8), dp(8), dp(16))
+        menuPopup?.dismiss()
+        val root = LayoutInflater.from(this).inflate(R.layout.popup_main_menu, null)
+        val url = webview.url ?: ""
+        val isHome = url.startsWith("file:///android_asset/")
+
+        // Top icon row.
+        val forwardBtn = root.findViewById<ImageButton>(R.id.menuForward)
+        forwardBtn.isEnabled = webview.canGoForward()
+        forwardBtn.alpha = if (webview.canGoForward()) 1f else 0.38f
+        forwardBtn.setOnClickListener {
+            menuPopup?.dismiss()
+            if (webview.canGoForward()) webview.goForward()
         }
-        for ((iconRes, label) in items) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                val tv = TypedValue()
-                theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
-                background = resources.getDrawable(tv.resourceId, theme)
-                isClickable = true
-                setOnClickListener {
-                    dialog.dismiss()
-                    when (label) {
-                        "Bookmark this page" -> toggleBookmark()
-                        "History" -> startActivity(Intent(this@MainActivity, HistoryActivity::class.java))
-                        "Bookmarks" -> startActivity(Intent(this@MainActivity, BookmarksActivity::class.java))
-                        "Saved logins" -> startActivity(Intent(this@MainActivity, LoginsActivity::class.java))
-                        "Backup now" -> lifecycleScope.launch { backupNow() }
-                        "Settings" -> startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
-                    }
+        val bookmarkBtn = root.findViewById<ImageButton>(R.id.menuBookmark)
+        if (!isHome && url.isNotBlank()) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val saved = db.bookmarkDao().findByUrl(url) != null
+                withContext(Dispatchers.Main) {
+                    bookmarkBtn.setImageResource(
+                        if (saved) R.drawable.ic_bookmark else R.drawable.ic_bookmark_border)
+                    bookmarkBtn.setColorFilter(
+                        if (saved) ContextCompat.getColor(this@MainActivity, R.color.browser_primary)
+                        else resolveColor(android.R.attr.textColorSecondary))
                 }
             }
-            val icon = ImageView(this).apply {
-                setImageResource(iconRes)
-                setColorFilter(resolveColor(android.R.attr.textColorSecondary))
-                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
-            }
-            val text = TextView(this).apply {
-                text = label
-                textSize = 16f
-                setTextColor(resolveColor(android.R.attr.textColorPrimary))
-                setPadding(dp(16), 0, 0, 0)
-            }
-            row.addView(icon)
-            row.addView(text)
-            list.addView(row)
         }
-        dialog.setContentView(list)
-        dialog.show()
+        bookmarkBtn.setOnClickListener { menuPopup?.dismiss(); toggleBookmark() }
+        root.findViewById<ImageButton>(R.id.menuDownloads).setOnClickListener {
+            menuPopup?.dismiss()
+            startActivity(Intent(this@MainActivity, DownloadsActivity::class.java))
+        }
+        root.findViewById<ImageButton>(R.id.menuRefresh).setOnClickListener {
+            menuPopup?.dismiss()
+            webview.reload()
+        }
+
+        fun item(id: Int, action: () -> Unit) {
+            root.findViewById<View>(id).setOnClickListener { menuPopup?.dismiss(); action() }
+        }
+        item(R.id.menuNewTab) { createNewTab(false) }
+        val incognitoRow = root.findViewById<View>(R.id.menuIncognitoTab)
+        if (incognitoSupported) {
+            incognitoRow.setOnClickListener { menuPopup?.dismiss(); createNewTab(true) }
+        } else {
+            // No true incognito on this device: hide it rather than faking it.
+            incognitoRow.visibility = View.GONE
+        }
+        item(R.id.menuHistory) { startActivity(Intent(this, HistoryActivity::class.java)) }
+        item(R.id.menuDownloadsItem) { startActivity(Intent(this, DownloadsActivity::class.java)) }
+        item(R.id.menuBookmarks) { startActivity(Intent(this, BookmarksActivity::class.java)) }
+        item(R.id.menuFindInPage) { showFindBar() }
+        val desktopCheck = root.findViewById<ImageView>(R.id.menuDesktopCheck)
+        desktopCheck.visibility =
+            if (desktopTabs.contains(webview)) View.VISIBLE else View.GONE
+        item(R.id.menuDesktopSite) { toggleDesktopSite() }
+        item(R.id.menuAddToHome) { addToHomeShortcut() }
+        item(R.id.menuSettings) { startActivity(Intent(this, SettingsActivity::class.java)) }
+
+        val popup = PopupWindow(
+            root,
+            dp(280),
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            true
+        )
+        popup.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        popup.isOutsideTouchable = true
+        menuPopup = popup
+        popup.showAsDropDown(anchor, 0, 8, Gravity.END)
+    }
+
+    // ---- Find in page ----
+
+    private fun showFindBar() {
+        findBar.visibility = View.VISIBLE
+        findInput.requestFocus()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showSoftInput(findInput, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun hideFindBar() {
+        if (findBar.visibility != View.VISIBLE) return
+        findBar.visibility = View.GONE
+        webview.clearMatches()
+        findInput.setText("")
+        findCount.text = "0/0"
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(findInput.windowToken, 0)
+    }
+
+    // ---- Desktop site (per-tab User-Agent switch) ----
+
+    private fun toggleDesktopSite() {
+        if (desktopTabs.contains(webview)) {
+            desktopTabs.remove(webview)
+            defaultUserAgent?.let { webview.settings.userAgentString = it }
+            Toast.makeText(this, "মোবাইল সাইট", Toast.LENGTH_SHORT).show()
+        } else {
+            desktopTabs.add(webview)
+            webview.settings.userAgentString = DESKTOP_USER_AGENT
+            Toast.makeText(this, "ডেস্কটপ সাইট", Toast.LENGTH_SHORT).show()
+        }
+        webview.settings.useWideViewPort = true
+        webview.settings.loadWithOverviewMode = true
+        webview.reload()
+    }
+
+    // ---- Add to home screen ----
+
+    private fun addToHomeShortcut() {
+        val url = webview.url ?: return
+        if (url.startsWith("file:///android_asset/") || url.isBlank()) {
+            Toast.makeText(this, "এই পেজের শর্টকাট যোগ করা যাবে না", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!ShortcutManagerCompat.isRequestPinShortcutSupported(this)) {
+            Toast.makeText(this, "এই ডিভাইসে হোম স্ক্রিন শর্টকাট সমর্থিত নয়", Toast.LENGTH_LONG).show()
+            return
+        }
+        val title = (webview.title?.takeIf { it.isNotBlank() } ?: url).take(30)
+        val iconBitmap = faviconMap[webview] ?: letterIconBitmap(
+            title.firstOrNull()?.uppercaseChar()?.toString() ?: "Y")
+        val info = ShortcutInfoCompat.Builder(this, "yk_" + url.hashCode())
+            .setShortLabel(title)
+            .setIcon(IconCompat.createWithBitmap(iconBitmap))
+            .setIntent(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url), this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            )
+            .build()
+        ShortcutManagerCompat.requestPinShortcut(this, info, null)
+    }
+
+    /** 96px letter icon (primary-container circle) for home shortcuts without a favicon. */
+    private fun letterIconBitmap(letter: String): Bitmap {
+        val size = 96
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        paint.color = ContextCompat.getColor(this, R.color.browser_primary_container)
+        canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint)
+        paint.color = ContextCompat.getColor(this, R.color.browser_on_primary_container)
+        paint.textSize = 44f
+        paint.textAlign = android.graphics.Paint.Align.CENTER
+        val bounds = android.graphics.Rect()
+        paint.getTextBounds(letter, 0, letter.length, bounds)
+        canvas.drawText(letter, size / 2f, size / 2f - bounds.exactCenterY(), paint)
+        return bmp
+    }
+
+    // ---- Downloads ----
+
+    private fun startDownload(
+        url: String,
+        userAgent: String,
+        contentDisposition: String?,
+        mimeType: String,
+        incognito: Boolean
+    ) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val filename = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        try {
+            val request = DownloadManager.Request(Uri.parse(url))
+                .setMimeType(mimeType)
+                .setTitle(filename)
+                .setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
+            // Logged-in downloads need the site's cookies + UA — but never the
+            // default profile's cookies for an incognito download.
+            if (!incognito) {
+                CookieManager.getInstance().getCookie(url)?.let {
+                    request.addRequestHeader("Cookie", it)
+                }
+            }
+            request.addRequestHeader("User-Agent", userAgent)
+            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            dm.enqueue(request)
+            Toast.makeText(this, "ডাউনলোড শুরু: $filename", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "ডাউনলোড শুরু হয়নি: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun startVoiceSearch() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "বলুন")
+        }
+        try {
+            voiceSearchLauncher.launch(intent)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "ভয়েস সার্চ সমর্থিত নয়", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private suspend fun backupNow() {
@@ -685,6 +990,7 @@ class MainActivity : AppCompatActivity() {
      * If neither happens within 30s the attempt is discarded (login failed).
      */
     private fun onLoginAttempt(host: String, username: String, password: String) {
+        if (isCurrentIncognito()) return
         val now = System.currentTimeMillis()
         val current = pendingLogin
         // Dedupe: JS may report the same attempt twice (click + delayed check)
@@ -712,16 +1018,18 @@ class MainActivity : AppCompatActivity() {
 
     /** Page-side confirmation that the login actually succeeded -> save it. */
     private fun onLoginSucceeded(host: String, username: String, password: String) {
+        if (isCurrentIncognito()) return
         pendingLogin = null
         saveLogin(PendingLogin(host, username, password, webview.url ?: "", System.currentTimeMillis()))
     }
 
     /** Called from onPageFinished: navigation away from the login page = success. */
-    private fun checkPendingLoginAfterNavigation(newUrl: String) {
+    private fun checkPendingLoginAfterNavigation(view: WebView, newUrl: String) {
+        if (isIncognito(view)) return
         val p = pendingLogin ?: return
         if (System.currentTimeMillis() - p.time > 30_000) { pendingLogin = null; return }
         try {
-            val newHost = android.net.Uri.parse(newUrl).host ?: return
+            val newHost = Uri.parse(newUrl).host ?: return
             if (newHost == p.host && newUrl != p.pageUrl) {
                 // Left the login page on the same site -> login succeeded
                 pendingLogin = null
@@ -732,6 +1040,7 @@ class MainActivity : AppCompatActivity() {
 
     /** For SPA logins: if the password field is gone or hidden, the login form is done -> success. */
     private fun verifyPendingLogin() {
+        if (isCurrentIncognito()) return
         val p = pendingLogin ?: return
         if (System.currentTimeMillis() - p.time > 30_000) { pendingLogin = null; return }
         try {
@@ -751,6 +1060,8 @@ class MainActivity : AppCompatActivity() {
     /** Saves (or updates) the login silently, then shows a small confirmation toast.
      *  Multiple accounts per website are supported: entries are keyed by (host, username). */
     private fun saveLogin(p: PendingLogin) {
+        // Login auto-save switch (Logins screen): off means nothing is saved.
+        if (!Prefs.isLoginAutoSave(this)) return
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val existing = db.loginDao().findByHostAndUsername(p.host, p.username)

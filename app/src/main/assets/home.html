@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="bn">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,51 +7,44 @@
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   :root {
-    --bg:#1f1f1f; --surface:#303134; --surface-hover:#3c4043;
-    --text:#e8eaed; --text-secondary:#9aa0a6; --hint:#5f6368;
-    --shadow:0 1px 6px rgba(0,0,0,.45);
+    --bg:#1f1f1f; --surface:#202124; --surface-container:#303134; --surface-container-high:#3c4043;
+    --primary:#8ab4f8; --on-primary-container:#d3e3fd;
+    --text:#e8eaed; --text-secondary:#9aa0a6; --divider:#3c4043;
+    --ph0-bg:#0842a0; --ph0-text:#d3e3fd;
+    --ph1-bg:#5c1a16; --ph1-text:#f2b8b5;
+    --ph2-bg:#0f3d1d; --ph2-text:#81c995;
+    --ph3-bg:#4a3a00; --ph3-text:#f9d77e;
+    --ph4-bg:#3c4043; --ph4-text:#e8eaed;
   }
   :root[data-theme="light"] {
-    --bg:#f8f9fa; --surface:#f1f3f4; --surface-hover:#e8eaed;
-    --text:#202124; --text-secondary:#5f6368; --hint:#80868b;
-    --shadow:0 1px 6px rgba(60,64,67,.18);
+    --bg:#f8f9fa; --surface:#ffffff; --surface-container:#f1f3f4; --surface-container-high:#e8eaed;
+    --primary:#0b57d0; --on-primary-container:#041e49;
+    --text:#202124; --text-secondary:#5f6368; --divider:#dadce0;
+    --ph0-bg:#d3e3fd; --ph0-text:#041e49;
+    --ph1-bg:#fce8e6; --ph1-text:#b3261e;
+    --ph2-bg:#e6f4ea; --ph2-text:#188038;
+    --ph3-bg:#fef7e0; --ph3-text:#8a5a00;
+    --ph4-bg:#e8eaed; --ph4-text:#202124;
   }
   body {
     background:var(--bg); color:var(--text);
-    font-family:Roboto, Arial, sans-serif;
+    font-family:Roboto, "Noto Sans Bengali", Arial, sans-serif;
     min-height:100vh; display:flex; flex-direction:column; align-items:center;
   }
-  .topbar {
-    width:100%; display:flex; justify-content:space-between; align-items:center;
-    padding:10px 14px;
-  }
-  .topbar .left, .topbar .right { display:flex; align-items:center; gap:6px; }
-  .icon-btn {
-    width:44px; height:44px; border-radius:50%; display:flex; align-items:center; justify-content:center;
-    background:transparent; border:none; color:var(--text); cursor:pointer;
-  }
-  .icon-btn:active { background:var(--surface-hover); }
-  .yk-logo {
-    width:76px; height:76px; border-radius:18px; margin:20px 0 22px;
-    box-shadow:var(--shadow); user-select:none;
+  .logo {
+    font-size:28px; font-weight:500; color:var(--primary);
+    margin:24px 0; text-align:center; user-select:none;
   }
   .searchbar {
-    width:92%; max-width:580px; height:54px; background:var(--surface); border-radius:27px;
+    width:92%; max-width:580px; height:52px; background:var(--surface-container); border-radius:26px;
     display:flex; align-items:center; padding:0 6px 0 16px; gap:8px;
-    box-shadow:var(--shadow);
   }
   .searchbar input {
     flex:1; background:transparent; border:none; outline:none; color:var(--text); font-size:16px; min-width:0;
   }
   .searchbar input::placeholder { color:var(--text-secondary); }
-  .sicon { width:42px; height:42px; border-radius:50%; display:flex; align-items:center; justify-content:center; border:none; background:transparent; cursor:pointer; flex-shrink:0;}
-  .sicon:active { background:var(--surface-hover); }
-  .pills { display:flex; gap:12px; margin:20px 0 4px; }
-  .pill {
-    background:var(--surface); border:none; color:var(--text); border-radius:24px;
-    padding:11px 22px; font-size:15px; display:flex; align-items:center; gap:8px; cursor:pointer;
-  }
-  .pill:active { background:var(--surface-hover); }
+  .sicon { width:42px; height:42px; border-radius:50%; display:flex; align-items:center; justify-content:center; border:none; background:transparent; cursor:pointer; flex-shrink:0; color:var(--text-secondary); }
+  .sicon:active { background:var(--surface-container-high); }
   .shortcuts {
     width:94%; max-width:580px; margin-top:24px;
     display:grid; grid-template-columns:repeat(4, 1fr); gap:8px 4px;
@@ -63,49 +56,73 @@
     background:none; border:none; font-family:inherit; padding:4px 2px;
   }
   .sc .fav {
-    width:58px; height:58px; border-radius:50%; background:var(--surface);
+    width:56px; height:56px; border-radius:50%; background:var(--surface-container);
     display:flex; align-items:center; justify-content:center; overflow:hidden;
   }
-  .sc .fav img { width:34px; height:34px; }
-  .sc .fav .letter { font-size:26px; font-weight:500; color:var(--text-secondary); }
-  .sc .lbl { font-size:12px; max-width:78px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--text);}
-  .sc:active .fav { background:var(--surface-hover); }
-  .empty-hint { color:var(--hint); font-size:13px; margin-top:6px; text-align:center; padding:0 30px; }
+  .sc .fav img { width:32px; height:32px; }
+  .sc .fav .letter { font-size:24px; font-weight:500; }
+  .sc .fav.ph0 { background:var(--ph0-bg); } .sc .fav.ph0 .letter { color:var(--ph0-text); }
+  .sc .fav.ph1 { background:var(--ph1-bg); } .sc .fav.ph1 .letter { color:var(--ph1-text); }
+  .sc .fav.ph2 { background:var(--ph2-bg); } .sc .fav.ph2 .letter { color:var(--ph2-text); }
+  .sc .fav.ph3 { background:var(--ph3-bg); } .sc .fav.ph3 .letter { color:var(--ph3-text); }
+  .sc .fav.ph4 { background:var(--ph4-bg); } .sc .fav.ph4 .letter { color:var(--ph4-text); }
+  .sc .lbl { font-size:12px; max-width:78px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--text); }
+  .sc:active .fav { filter:brightness(0.92); }
+  .sc.add .fav { background:var(--surface-container); color:var(--text-secondary); }
+  .sc.empty { visibility:hidden; }
+  /* Add-shortcut dialog */
+  .dlg-overlay {
+    position:fixed; inset:0; background:rgba(0,0,0,.5);
+    display:none; align-items:center; justify-content:center; padding:24px; z-index:10;
+  }
+  .dlg-overlay.open { display:flex; }
+  .dlg {
+    width:100%; max-width:360px; background:var(--surface); border:1px solid var(--divider);
+    border-radius:14px; padding:20px;
+  }
+  .dlg h2 { font-size:16px; font-weight:500; margin-bottom:16px; }
+  .dlg input {
+    width:100%; height:48px; background:var(--surface-container); color:var(--text);
+    border:1px solid var(--divider); border-radius:12px; padding:0 14px; font-size:14px;
+    margin-bottom:12px; outline:none; font-family:inherit;
+  }
+  .dlg input::placeholder { color:var(--text-secondary); }
+  .dlg .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:4px; }
+  .dlg .btn {
+    height:40px; padding:0 20px; border-radius:18px; font-size:14px; font-weight:500;
+    border:none; cursor:pointer; font-family:inherit;
+  }
+  .dlg .btn.cancel { background:transparent; color:var(--primary); }
+  .dlg .btn.save { background:var(--primary); color:#fff; }
+  :root[data-theme="dark"] .dlg .btn.save { color:#062e6f; }
 </style>
 </head>
 <body>
 
-<div class="topbar">
-  <div class="left">
-    <button class="icon-btn" onclick="goHome()" aria-label="Home">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>
-    </button>
-  </div>
-</div>
-
-<img class="yk-logo" src="yk_logo.png" alt="YK Browser">
+<div class="logo">YKBrowser</div>
 
 <div class="searchbar">
-  <svg width="24" height="24" viewBox="0 0 24 24"><path fill="#4285F4" d="M23.5 12.3c0-.9-.1-1.5-.3-2.2H12v4.3h6.5c-.1 1.1-.8 2.7-2.4 3.8l3.7 2.9c2.3-2.1 3.7-5.1 3.7-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.8-2.9c-1 .7-2.4 1.2-4.1 1.2-3.1 0-5.8-2.1-6.8-5l-3.9 3C3.4 21.3 7.4 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.4c-.2-.7-.4-1.5-.4-2.4s.1-1.7.4-2.4l-3.9-3C.5 8.3 0 10.1 0 12s.5 3.7 1.3 5.3l3.9-2.9z"/><path fill="#EA4335" d="M12 4.7c1.8 0 3 .8 3.7 1.4l3.3-3.2C17.9 1.1 15.2 0 12 0 7.4 0 3.4 2.7 1.3 6.7l3.9 3c1-2.9 3.7-5 6.8-5z"/></svg>
-  <input id="q" type="text" placeholder="Search Google or type URL" autocomplete="off"
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="color:var(--text-secondary);flex-shrink:0"><circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/></svg>
+  <input id="q" type="text" placeholder="ওয়েবে খুঁজুন" autocomplete="off"
          onkeydown="if(event.key==='Enter')doSearch()">
-  <button class="sicon" aria-label="Voice search">
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="#9aa0a6"><path d="M12 15c1.66 0 3-1.34 3-3V6c0-1.66-1.34-3-3-3S9 4.34 9 6v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15c-.08-.49-.49-.85-.98-.85-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V20c0 .55.45 1 1 1s1-.45 1-1v-2.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/></svg>
-  </button>
-  <button class="sicon" aria-label="Google Lens">
-    <svg width="24" height="24" viewBox="0 0 24 24" fill="#9aa0a6"><path d="M9.5 6.5v3h-3v9h9v-3h3v3c0 1.1-.9 2-2 2h-9c-1.1 0-2-.9-2-2v-9c0-1.1.9-2 2-2h3zm6.5 0V4.5C16 3.4 15.1 2.5 14 2.5h-1v3h1v1h-1v3h3v-1h1v-1h-1V6.5h-2.5zM18.5 2.5h-1v3h1v1h-1v3h2.5v-1h1v-1h-1V6.5h-2.5v1z" opacity=".9"/><circle cx="12" cy="12" r="3.2" fill="none" stroke="#9aa0a6" stroke-width="1.6"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" stroke="#9aa0a6" stroke-width="1.6"/></svg>
-  </button>
-</div>
-
-<div class="pills">
-  <button class="pill" onclick="location.href='https://www.google.com'">
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l1.9 5.8 5.8 1.9-5.8 1.9L12 17.4l-1.9-5.8L4.3 9.7l5.8-1.9L12 2zm7 9l.9 2.7 2.7.9-2.7.9-.9 2.7-.9-2.7-2.7-.9 2.7-.9.9-2.7z"/></svg>
-    AI Mode
+  <button class="sicon" aria-label="Voice search" onclick="startVoiceSearch()">
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><path d="M12 15c1.66 0 3-1.34 3-3V6c0-1.66-1.34-3-3-3S9 4.34 9 6v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15c-.08-.49-.49-.85-.98-.85-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V20c0 .55.45 1 1 1s1-.45 1-1v-2.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/></svg>
   </button>
 </div>
 
 <div class="shortcuts" id="shortcuts"></div>
-<div class="empty-hint" id="emptyHint" style="display:none">Your most visited sites will appear here</div>
+
+<div class="dlg-overlay" id="addDlg">
+  <div class="dlg">
+    <h2>শর্টকাট যোগ করুন</h2>
+    <input id="scName" type="text" placeholder="নাম" autocomplete="off">
+    <input id="scUrl" type="text" placeholder="URL" autocomplete="off" inputmode="url">
+    <div class="actions">
+      <button class="btn cancel" onclick="closeAddDialog()">বাতিল</button>
+      <button class="btn save" onclick="saveShortcut()">সংরক্ষণ</button>
+    </div>
+  </div>
+</div>
 
 <script>
 (function applyTheme(){
@@ -124,39 +141,113 @@ function doSearch(){
     location.href = 'https://www.google.com/search?q=' + encodeURIComponent(q);
   }
 }
-function goHome(){ location.href = 'file:///android_asset/home.html?theme=' + (window.__ykTheme || 'dark'); }
-
-(function loadShortcuts(){
+function startVoiceSearch(){
   try {
-    if(!window.AndroidHome) return;
-    var data = JSON.parse(window.AndroidHome.getShortcuts() || '[]');
-    var box = document.getElementById('shortcuts');
-    if(!data.length){ document.getElementById('emptyHint').style.display='block'; return; }
-    data.forEach(function(s){
-      var b = document.createElement('button');
-      b.className = 'sc';
-      b.onclick = function(){ location.href = s.url; };
-      var fav = document.createElement('div');
-      fav.className = 'fav';
-      var img = document.createElement('img');
-      img.alt = '';
-      img.src = 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(s.host) + '&sz=64';
-      img.onerror = function(){
-        fav.innerHTML = '';
-        var l = document.createElement('div');
-        l.className = 'letter';
-        l.textContent = (s.host||'?').charAt(0).toUpperCase();
-        fav.appendChild(l);
-      };
-      fav.appendChild(img);
-      var lbl = document.createElement('div');
-      lbl.className = 'lbl';
-      lbl.textContent = s.label || s.host;
-      b.appendChild(fav); b.appendChild(lbl);
-      box.appendChild(b);
-    });
+    if(window.AndroidHome && typeof window.AndroidHome.startVoiceSearch === 'function'){
+      window.AndroidHome.startVoiceSearch();
+    }
   } catch(e){}
-})();
+}
+function hashVariant(host){
+  var h = 0;
+  var s = String(host || '');
+  for(var i = 0; i < s.length; i++){ h = (h * 31 + s.charCodeAt(i)) | 0; }
+  return Math.abs(h) % 5;
+}
+function openAddDialog(){
+  document.getElementById('scName').value = '';
+  document.getElementById('scUrl').value = '';
+  document.getElementById('addDlg').classList.add('open');
+  setTimeout(function(){ document.getElementById('scName').focus(); }, 50);
+}
+function closeAddDialog(){
+  document.getElementById('addDlg').classList.remove('open');
+}
+function saveShortcut(){
+  var name = document.getElementById('scName').value.trim();
+  var url = document.getElementById('scUrl').value.trim();
+  if(!name || !url) return;
+  if(!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  try {
+    if(window.AndroidHome && typeof window.AndroidHome.addShortcut === 'function'){
+      window.AndroidHome.addShortcut(name, url);
+    }
+  } catch(e){}
+  closeAddDialog();
+  loadShortcuts();
+}
+function makeShortcutCell(s){
+  var b = document.createElement('button');
+  b.className = 'sc';
+  var navigated = false;
+  b.onclick = function(){ if(!b.__suppressClick){ location.href = s.url; } b.__suppressClick = false; };
+  var fav = document.createElement('div');
+  fav.className = 'fav ph' + hashVariant(s.host);
+  var img = document.createElement('img');
+  img.alt = '';
+  img.src = 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(s.host) + '&sz=64';
+  img.onerror = function(){
+    fav.innerHTML = '';
+    var l = document.createElement('div');
+    l.className = 'letter';
+    l.textContent = (s.host || '?').charAt(0).toUpperCase();
+    fav.appendChild(l);
+  };
+  fav.appendChild(img);
+  var lbl = document.createElement('div');
+  lbl.className = 'lbl';
+  lbl.textContent = s.label || s.host;
+  b.appendChild(fav); b.appendChild(lbl);
+  if(s.custom){
+    var pressTimer = null;
+    var startPress = function(){
+      pressTimer = setTimeout(function(){
+        b.__suppressClick = true;
+        if(confirm('এই শর্টকাটটি মুছবেন?')){
+          try {
+            if(window.AndroidHome && typeof window.AndroidHome.removeShortcut === 'function'){
+              window.AndroidHome.removeShortcut(s.url);
+            }
+          } catch(e){}
+          loadShortcuts();
+        }
+      }, 500);
+    };
+    var cancelPress = function(){ if(pressTimer){ clearTimeout(pressTimer); pressTimer = null; } };
+    b.addEventListener('pointerdown', startPress);
+    b.addEventListener('pointerup', cancelPress);
+    b.addEventListener('pointerleave', cancelPress);
+    b.addEventListener('contextmenu', function(e){ e.preventDefault(); });
+  }
+  return b;
+}
+function loadShortcuts(){
+  var box = document.getElementById('shortcuts');
+  box.innerHTML = '';
+  var data = [];
+  try {
+    if(window.AndroidHome) data = JSON.parse(window.AndroidHome.getShortcuts() || '[]');
+  } catch(e){ data = []; }
+  data = (data || []).slice(0, 7);
+  data.forEach(function(s){ box.appendChild(makeShortcutCell(s)); });
+  // Blank cells before the add cell so the grid stays 4x2.
+  for(var i = data.length; i < 7; i++){
+    var empty = document.createElement('div');
+    empty.className = 'sc empty';
+    empty.innerHTML = '<div class="fav"></div><div class="lbl">&nbsp;</div>';
+    box.appendChild(empty);
+  }
+  // Last cell is always "+ যোগ".
+  var add = document.createElement('button');
+  add.className = 'sc add';
+  add.onclick = openAddDialog;
+  add.innerHTML = '<div class="fav"><svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg></div><div class="lbl">যোগ</div>';
+  box.appendChild(add);
+}
+document.getElementById('addDlg').addEventListener('click', function(e){
+  if(e.target === this) closeAddDialog();
+});
+loadShortcuts();
 </script>
 </body>
 </html>

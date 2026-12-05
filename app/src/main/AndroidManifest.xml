@@ -3,6 +3,13 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Downloads: legacy external storage only up to API 28; DownloadManager
+         handles public Downloads on newer versions. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!-- Download completion notifications (API 33+; optional). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="false"
@@ -23,8 +30,10 @@
         </activity>
         <activity android:name=".ui.LoginsActivity" android:exported="false" />
         <activity android:name=".ui.SettingsActivity" android:exported="false" />
+        <activity android:name=".ui.BackupActivity" android:exported="false" />
         <activity android:name=".ui.HistoryActivity" android:exported="false" />
         <activity android:name=".ui.BookmarksActivity" android:exported="false" />
+        <activity android:name=".ui.DownloadsActivity" android:exported="false" />
 
     </application>
 </manifest>
