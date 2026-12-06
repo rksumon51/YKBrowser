@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Share downloaded files (API 24-28, public Downloads) with other apps. -->
+    <external-path name="downloads" path="Download/" />
+    <external-path name="external" path="." />
+</paths>

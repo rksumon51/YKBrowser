@@ -7,10 +7,16 @@ Reinstall the app, sign in, enter your backup PIN, and everything comes back
 
 ## Features
 
-- **WebView browser** — address bar, back/forward, progress, login-form detection
-- **Saved logins** — password forms are detected on submit; the app asks before saving
+- **WebView browser** — Chrome-style toolbar (omnibox, profile avatar, tab count, ⋮ menu), back via system back, progress line
+- **Unlimited tabs** — full-screen tab switcher grid with live thumbnails, normal + incognito lists
+- **Incognito tabs** — separate WebView profile (MULTI_PROFILE when the device supports it): no history, no login capture, no cookie backup, no tab restore, FLAG_SECURE; hidden entirely when unsupported
+- **Saved logins** — password forms are detected on submit and saved automatically only on a successful login (never on failure); a "লগইন অটো-সেভ" switch in the Passwords screen turns this off
 - **Session restore** — visible session cookies are captured per site and re-applied on restore,
   so logged-in pages come back logged in (HttpOnly cookies can't be captured — those sites need one fresh login)
+- **Find in page** — find bar with match count and up/down navigation
+- **Desktop site** — per-tab User-Agent switch
+- **Add to Home screen** — pinned shortcut for the current page
+- **Downloads** — DownloadManager downloads with progress, open/share/delete, and a Downloads screen
 - **Browser account** — Firebase Auth (Google Sign-In); the account scopes your cloud vault
 - **Cloud backup** — PIN-encrypted vault in Firestore (`users/{uid}/vault/data`), auto-synced every 6h on Wi-Fi-ish connectivity
 - **Local backup** — encrypted auto-backup file in app storage + manual export/import of `.ykb` files
@@ -22,7 +28,7 @@ Reinstall the app, sign in, enter your backup PIN, and everything comes back
 ## Architecture
 
 ```
-UI (MainActivity, LoginsActivity, SettingsActivity)
+UI (MainActivity, LoginsActivity, SettingsActivity, BackupActivity, DownloadsActivity, HistoryActivity, BookmarksActivity)
         │
 BackupManager ──► BackupProvider (interface)
                    ├── LocalBackupProvider  → app-private .ykb / SAF export-import

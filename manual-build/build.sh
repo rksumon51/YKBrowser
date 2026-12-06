@@ -1,5 +1,5 @@
 #!/bin/bash
-# YKBrowser v1.8 — manual build (aapt2 + kotlinc/kapt + d8), no Gradle.
+# YKBrowser v2.0 — manual build (aapt2 + kotlinc/kapt + d8), no Gradle.
 # Mirrors ~/workspace/tractorhisab/build.sh, extended for AAR dependencies.
 # Usage: bash build.sh [output.apk]   (default: /home/hatch/workspace/ykbrowser_v2_redesign.apk)
 set -euo pipefail
@@ -89,7 +89,7 @@ for k,p,r,_ in pkgs:
 aapt2 link -o work/base.apk -I "$AJ" --manifest work/AndroidManifest.xml \
   $(for z in $(ls work/compiled/*.zip | grep -v '/app.zip$' | sort); do echo -n "-R $z "; done) \
   -R work/compiled/app.zip -A "$SRC/app/src/main/assets" --java work/gen \
-  --version-code 8 --version-name 1.8 \
+  --version-code 10 --version-name 2.0 \
   --min-sdk-version 24 --target-sdk-version 34 --auto-add-overlay "${EXTRA_ARGS[@]}"
 echo "R.java files generated:"
 find work/gen -name 'R.java' | sort | head -50 || true

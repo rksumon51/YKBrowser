@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Redirect test</title>
+</head>
+<body>
+<h1>YKBrowser redirect test</h1>
+<p>Dev-only page. Not linked from the UI — open it from the address bar as file:///android_asset/redirect_test.html</p>
+<button id="b1" style="font-size:18px;padding:12px;">Open Facebook + go to step 2</button>
+<br><br>
+<button id="b2" style="font-size:18px;padding:12px;">Redirect chain (httpbin /redirect/3)</button>
+<script>
+document.getElementById('b1').onclick = function(){
+  window.open('https://m.facebook.com/', '_blank');
+  setTimeout(function(){ location.href = 'https://example.com/?step=2'; }, 300);
+};
+document.getElementById('b2').onclick = function(){
+  location.href = 'https://httpbin.org/redirect/3';
+};
+</script>
+</body>
+</html>

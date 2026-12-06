@@ -11,6 +11,9 @@
         android:maxSdkVersion="28" />
     <!-- Download completion notifications (API 33+; optional). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Fast download engine: foreground service (dataSync). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <application
         android:allowBackup="false"
@@ -38,6 +41,21 @@
         <activity android:name=".ui.HistoryActivity" android:exported="false" />
         <activity android:name=".ui.BookmarksActivity" android:exported="false" />
         <activity android:name=".ui.DownloadsActivity" android:exported="false" />
+
+        <service
+            android:name=".download.DownloadService"
+            android:foregroundServiceType="dataSync"
+            android:exported="false" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="com.yk.browser.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
     </application>
 </manifest>

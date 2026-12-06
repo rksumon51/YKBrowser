@@ -39,6 +39,15 @@
             android:paddingEnd="4dp">
             <ImageButton
             android:tint="#FFFFFF"
+                android:id="@+id/ykDownload"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Download"
+                android:padding="9dp"
+                android:src="@drawable/ic_download" />
+            <ImageButton
+            android:tint="#FFFFFF"
                 android:id="@+id/ykPip"
                 android:layout_width="40dp"
                 android:layout_height="40dp"

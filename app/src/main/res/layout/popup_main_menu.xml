@@ -178,6 +178,36 @@
     </LinearLayout>
 
     <LinearLayout
+        android:id="@+id/menuFoundVideos"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="?attr/selectableItemBackground"
+        android:clickable="true"
+        android:focusable="true"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp">
+
+        <ImageView
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:src="@drawable/ic_file_video"
+            android:tint="@color/browser_text_secondary" />
+
+        <TextView
+            android:id="@+id/menuFoundVideosText"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:layout_marginStart="16dp"
+            android:text="ভিডিও পাওয়া গেছে"
+            android:textColor="@color/browser_text_primary"
+            android:textSize="14sp" />
+
+    </LinearLayout>
+
+    <LinearLayout
         android:id="@+id/menuBookmarks"
         android:layout_width="match_parent"
         android:layout_height="48dp"
