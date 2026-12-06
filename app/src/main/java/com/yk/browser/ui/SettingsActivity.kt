@@ -76,6 +76,20 @@ class SettingsActivity : AppCompatActivity() {
         tvLoginsSub = findViewById(R.id.tvLoginsSub)
         btnSignIn = findViewById(R.id.btnSignIn)
         switchDarkMode = findViewById(R.id.switchDarkMode)
+        val adblockSub = findViewById<TextView>(R.id.tvAdblockSub)
+        fun refreshAdblockSub() {
+            val n = com.yk.browser.web.AdBlocker.blockedCount.get()
+            adblockSub.text = if (n > 0) "এই সেশনে $n টি বিজ্ঞাপন/ট্র্যাকার আটকানো হয়েছে"
+            else "বিজ্ঞাপন ও ট্র্যাকার আটকায়"
+        }
+        refreshAdblockSub()
+        findViewById<SwitchMaterial>(R.id.switchAdblock).apply {
+            isChecked = com.yk.browser.data.AdBlockPrefs.isEnabled(this@SettingsActivity)
+            setOnCheckedChangeListener { _, on ->
+                com.yk.browser.data.AdBlockPrefs.setEnabled(this@SettingsActivity, on)
+                com.yk.browser.web.AdBlocker.refreshEnabled(this@SettingsActivity)
+            }
+        }
         findViewById<SwitchMaterial>(R.id.switchYkPlayer).apply {
             isChecked = com.yk.browser.data.YkPlayerPrefs.isEnabled(this@SettingsActivity)
             setOnCheckedChangeListener { _, on ->

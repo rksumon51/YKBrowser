@@ -78,6 +78,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.webkit.ProfileStore
+import com.yk.browser.web.ADSHIELD_JS
+import com.yk.browser.web.AdBlocker
+import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -342,6 +345,7 @@ class MainActivity : AppCompatActivity() {
         switcherIncognitoUnderline = findViewById(R.id.switcherIncognitoUnderline)
         switcherIncognitoToggle = findViewById(R.id.switcherIncognitoToggle)
         initSearchOverlay()
+        AdBlocker.init(applicationContext)
 
         val menuButton: ImageButton = findViewById(R.id.menuButton)
         val tabButton: FrameLayout = findViewById(R.id.tabButton)
@@ -435,6 +439,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onResume() {
+        AdBlocker.refreshEnabled(this)
+        tabs.forEach { syncAdShield(it) }
         super.onResume()
         updateAvatar()
         updateToolbarForCurrentTab()
@@ -513,6 +519,7 @@ class MainActivity : AppCompatActivity() {
             ),
             "YKPlayer"
         )
+        syncAdShield(web)
 
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             startDownload(url, userAgent, contentDisposition, mimeType, incognito)
@@ -532,6 +539,7 @@ class MainActivity : AppCompatActivity() {
             // Remember the latest video stream URL the page requests (m3u8 / mpd / mp4 ...),
             // for sites whose <video> uses a blob: source. Never blocks anything.
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                AdBlocker.check(request)?.let { return it }
                 val u = request.url.toString()
                 val path = u.substringBefore('?').lowercase()
                 if (path.endsWith(".m3u8") || path.endsWith(".mpd") || path.endsWith(".mp4") ||
@@ -550,6 +558,11 @@ class MainActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 sniffedMedia.remove(view)
                 if (view == ykPlayerWeb) releaseYkPlayer()
+                if (AdBlocker.enabled && !adShieldHandlers.containsKey(view) &&
+                    !url.startsWith("file:///android_asset/")
+                ) {
+                    view.evaluateJavascript(ADSHIELD_JS, null)
+                }
                 favicon?.let { faviconMap[view] = it }
                 if (view == webview) updateToolbarForCurrentTab()
             }
@@ -739,6 +752,7 @@ class MainActivity : AppCompatActivity() {
         val wv = tabs[index]
         if (wv == ykPlayerWeb) releaseYkPlayer()
         sniffedMedia.remove(wv)
+        adShieldHandlers.remove(wv)?.remove()
         tabContainer.removeView(wv)
         wv.stopLoading()
         wv.destroy()
@@ -846,6 +860,23 @@ class MainActivity : AppCompatActivity() {
     // ---- YKBrowser video player (takes over the website's player) ----
 
     private val sniffedMedia = ConcurrentHashMap<WebView, String>()
+    private val adShieldHandlers = HashMap<WebView, ScriptHandler>()
+
+    /** Installs / removes the document-start ad shield script on a tab to match the setting. */
+    private fun syncAdShield(web: WebView) {
+        val want = AdBlocker.enabled
+        val has = adShieldHandlers.containsKey(web)
+        if (want && !has) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                try {
+                    adShieldHandlers[web] =
+                        WebViewCompat.addDocumentStartJavaScript(web, ADSHIELD_JS, setOf("*"))
+                } catch (e: Exception) { /* older WebView: onPageStarted fallback below */ }
+            }
+        } else if (!want && has) {
+            adShieldHandlers.remove(web)?.remove()
+        }
+    }
     private var ykPlayer: YkPlayerView? = null
     private var ykPlayerWeb: WebView? = null
     private var playerFullscreen = false
