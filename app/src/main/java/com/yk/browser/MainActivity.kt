@@ -23,6 +23,22 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import kotlin.math.roundToInt
+import java.util.concurrent.ConcurrentHashMap
+import com.yk.browser.web.YK_PLAYER_JS
+import com.yk.browser.web.YkPlayerJs
+import com.yk.browser.ui.YkPlayerView
+import com.yk.browser.data.YkPlayerPrefs
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowCompat
+import android.webkit.WebResourceResponse
+import android.webkit.MimeTypeMap
+import android.util.Rational
+import android.net.NetworkCapabilities
+import android.net.ConnectivityManager
+import android.content.pm.ActivityInfo
+import android.app.PictureInPictureParams
 import org.json.JSONArray
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
@@ -424,7 +440,13 @@ class MainActivity : AppCompatActivity() {
         updateToolbarForCurrentTab()
     }
 
+    override fun onStop() {
+        ykPlayer?.pause()
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        releaseYkPlayer()
         menuPopup?.dismiss()
         accountPopup?.dismiss()
         super.onDestroy()
@@ -480,6 +502,18 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        web.addJavascriptInterface(
+            YkPlayerJs(
+                resolve = { src -> resolveYkMedia(web, src) },
+                onPlay = { url, startSec, title, l, t, w, h, dpr ->
+                    runOnUiThread { showYkPlayer(web, url, startSec, title, l, t, w, h, dpr) }
+                },
+                onRect = { l, t, w, h, dpr -> runOnUiThread { updateYkRect(web, l, t, w, h, dpr) } },
+                onStop = { runOnUiThread { if (web == ykPlayerWeb) releaseYkPlayer() } }
+            ),
+            "YKPlayer"
+        )
+
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             startDownload(url, userAgent, contentDisposition, mimeType, incognito)
         }
@@ -495,18 +529,34 @@ class MainActivity : AppCompatActivity() {
         }
 
         web.webViewClient = object : WebViewClient() {
+            // Remember the latest video stream URL the page requests (m3u8 / mpd / mp4 ...),
+            // for sites whose <video> uses a blob: source. Never blocks anything.
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val u = request.url.toString()
+                val path = u.substringBefore('?').lowercase()
+                if (path.endsWith(".m3u8") || path.endsWith(".mpd") || path.endsWith(".mp4") ||
+                    path.endsWith(".webm") || path.endsWith(".mkv")
+                ) {
+                    sniffedMedia[view] = u
+                }
+                return null
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 view.loadUrl(request.url.toString())
                 return true
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                sniffedMedia.remove(view)
+                if (view == ykPlayerWeb) releaseYkPlayer()
                 favicon?.let { faviconMap[view] = it }
                 if (view == webview) updateToolbarForCurrentTab()
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 val isHome = url.startsWith("file:///android_asset/")
+                if (!isHome) view.evaluateJavascript(YK_PLAYER_JS, null)
                 if (view == webview) {
                     if (isHome) addressBar.setText("") else addressBar.setText(url)
                     updateToolbarForCurrentTab()
@@ -650,6 +700,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun switchToTab(index: Int) {
         if (index < 0 || index >= tabs.size) return
+        releaseYkPlayer()
         // Capture the outgoing tab's thumbnail before hiding it.
         if (!isIncognito(webview)) captureThumbnail(webview)
         currentTabIndex = index
@@ -686,6 +737,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val wv = tabs[index]
+        if (wv == ykPlayerWeb) releaseYkPlayer()
+        sniffedMedia.remove(wv)
         tabContainer.removeView(wv)
         wv.stopLoading()
         wv.destroy()
@@ -768,6 +821,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onBackPressed() {
         when {
+            playerFullscreen -> setYkFullscreen(false)
             searchOpen -> closeSearchOverlay()
             tabSwitcherOverlay.visibility == View.VISIBLE -> hideTabSwitcher()
             findBar.visibility == View.VISIBLE -> hideFindBar()
@@ -787,6 +841,144 @@ class MainActivity : AppCompatActivity() {
         }
         closeSearchOverlay(restoreText = false)
         webview.loadUrl(input)
+    }
+
+    // ---- YKBrowser video player (takes over the website's player) ----
+
+    private val sniffedMedia = ConcurrentHashMap<WebView, String>()
+    private var ykPlayer: YkPlayerView? = null
+    private var ykPlayerWeb: WebView? = null
+    private var playerFullscreen = false
+    private var playerRect = FloatArray(5)
+
+    /** Called from the page (binder thread): a playable URL for this <video>, or null to leave the site's player alone. */
+    private fun resolveYkMedia(web: WebView, src: String): String? {
+        if (!YkPlayerPrefs.isEnabled(this)) return null
+        if (web != webview || ykPlayer != null) return null
+        if (src.startsWith("http://") || src.startsWith("https://")) return src
+        return sniffedMedia[web]   // blob: / empty source -> use the m3u8/mp4 the page requested
+    }
+
+    private fun showYkPlayer(
+        web: WebView, url: String, startSec: Double, title: String,
+        l: Double, t: Double, w: Double, h: Double, dpr: Double
+    ) {
+        if (web != webview) return
+        releaseYkPlayer()
+        playerRect = floatArrayOf(l.toFloat(), t.toFloat(), w.toFloat(), h.toFloat(), dpr.toFloat())
+        val v = YkPlayerView(this)
+        ykPlayer = v
+        ykPlayerWeb = web
+        val path = url.substringBefore('?').lowercase()
+        v.canDownload = !(path.endsWith(".m3u8") || path.endsWith(".mpd"))
+        v.onFullscreenClick = { setYkFullscreen(!playerFullscreen) }
+        v.onPipClick = { enterYkPip() }
+        v.onDownloadClick = {
+            val ext = MimeTypeMap.getFileExtensionFromUrl(url)
+            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "video/mp4"
+            startDownload(url, web.settings.userAgentString, null, mime, isIncognito(web))
+        }
+        v.onFatalError = {
+            v.post {
+                if (ykPlayer === v) {
+                    Toast.makeText(this, "এই ভিডিও YKBrowser প্লেয়ারে চলছে না, সাইটের প্লেয়ারে চলবে",
+                        Toast.LENGTH_SHORT).show()
+                    releaseYkPlayer(failed = true)
+                }
+            }
+        }
+        tabContainer.addView(v, FrameLayout.LayoutParams(1, 1))
+        placeYkPlayer()
+        v.start(url, (startSec * 1000).toLong(), web.settings.userAgentString,
+            web.url ?: "", CookieManager.getInstance().getCookie(url))
+        if (isOnMobileData()) {
+            Toast.makeText(this, "আপনি মোবাইল ডেটায় ভিডিও দেখছেন", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun updateYkRect(web: WebView, l: Double, t: Double, w: Double, h: Double, dpr: Double) {
+        if (web != ykPlayerWeb) return
+        playerRect = floatArrayOf(l.toFloat(), t.toFloat(), w.toFloat(), h.toFloat(), dpr.toFloat())
+        placeYkPlayer()
+    }
+
+    /** Keeps the native player exactly over the page's <video> (CSS px * devicePixelRatio). */
+    private fun placeYkPlayer() {
+        val v = ykPlayer ?: return
+        if (playerFullscreen) return
+        val dpr = playerRect[4]
+        val lp = (v.layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(1, 1)
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.leftMargin = (playerRect[0] * dpr).roundToInt()
+        lp.topMargin = (playerRect[1] * dpr).roundToInt()
+        lp.width = (playerRect[2] * dpr).roundToInt().coerceAtLeast(1)
+        lp.height = (playerRect[3] * dpr).roundToInt().coerceAtLeast(1)
+        v.layoutParams = lp
+    }
+
+    private fun setYkFullscreen(on: Boolean) {
+        val v = ykPlayer ?: return
+        if (playerFullscreen == on) return
+        playerFullscreen = on
+        (v.parent as? ViewGroup)?.removeView(v)
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (on) {
+            findViewById<ViewGroup>(android.R.id.content).addView(
+                v, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            tabContainer.addView(v, FrameLayout.LayoutParams(1, 1))
+            placeYkPlayer()
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+        v.setFullscreenState(on)
+    }
+
+    private fun enterYkPip() {
+        if (Build.VERSION.SDK_INT < 26) {
+            Toast.makeText(this, "এই ফোনে মিনি উইন্ডো সমর্থিত নয়", Toast.LENGTH_SHORT).show()
+            return
+        }
+        setYkFullscreen(true)
+        try {
+            enterPictureInPictureMode(
+                PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())
+        } catch (e: Exception) { /* skip */ }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        ykPlayer?.setPipMode(isInPictureInPictureMode)
+    }
+
+    private fun releaseYkPlayer(failed: Boolean = false) {
+        val v = ykPlayer ?: return
+        val web = ykPlayerWeb
+        if (playerFullscreen) {
+            playerFullscreen = false
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            WindowCompat.getInsetsController(window, window.decorView)
+                .show(WindowInsetsCompat.Type.systemBars())
+        }
+        (v.parent as? ViewGroup)?.removeView(v)
+        v.release()
+        ykPlayer = null
+        ykPlayerWeb = null
+        web?.evaluateJavascript(
+            if (failed) "window.__ykFail&&window.__ykFail()" else "window.__ykRelease&&window.__ykRelease()",
+            null)
+    }
+
+    private fun isOnMobileData(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
     }
 
     // ---- Chrome-style search page ----

@@ -76,6 +76,12 @@ class SettingsActivity : AppCompatActivity() {
         tvLoginsSub = findViewById(R.id.tvLoginsSub)
         btnSignIn = findViewById(R.id.btnSignIn)
         switchDarkMode = findViewById(R.id.switchDarkMode)
+        findViewById<SwitchMaterial>(R.id.switchYkPlayer).apply {
+            isChecked = com.yk.browser.data.YkPlayerPrefs.isEnabled(this@SettingsActivity)
+            setOnCheckedChangeListener { _, on ->
+                com.yk.browser.data.YkPlayerPrefs.setEnabled(this@SettingsActivity, on)
+            }
+        }
         avatarLetter = findViewById(R.id.avatarLetter)
         ivAccountCheck = findViewById(R.id.ivAccountCheck)
 
