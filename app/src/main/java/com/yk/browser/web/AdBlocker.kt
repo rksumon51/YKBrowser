@@ -264,11 +264,15 @@ const val ADSHIELD_JS = """
     setTimeout(scanAll, 3000);
   });
 
-  // ---------- 3. no pop-ups without a tap ----------
+  // ---------- 3. no pop-ups without a tap (a tap up to 8 s ago still counts) ----------
+  var lastTap = 0;
+  ['pointerdown','touchstart','click','keydown'].forEach(function(t){
+    window.addEventListener(t, function(){ lastTap = Date.now(); }, true);
+  });
   var wo = window.open;
   window.open = function(){
     var ua = navigator.userActivation;
-    if (ua && !ua.isActive) return null;
+    if (!(ua && ua.isActive) && Date.now() - lastTap > 8000) return null;
     return wo.apply(window, arguments);
   };
 })();

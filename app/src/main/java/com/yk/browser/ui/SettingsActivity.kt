@@ -96,6 +96,12 @@ class SettingsActivity : AppCompatActivity() {
                 com.yk.browser.data.YkPlayerPrefs.setEnabled(this@SettingsActivity, on)
             }
         }
+        findViewById<SwitchMaterial>(R.id.switchPlayerDebug).apply {
+            isChecked = com.yk.browser.data.YkPlayerPrefs.isDebug(this@SettingsActivity)
+            setOnCheckedChangeListener { _, on ->
+                com.yk.browser.data.YkPlayerPrefs.setDebug(this@SettingsActivity, on)
+            }
+        }
         avatarLetter = findViewById(R.id.avatarLetter)
         ivAccountCheck = findViewById(R.id.ivAccountCheck)
 
@@ -142,6 +148,27 @@ class SettingsActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.rowDownloads).setOnClickListener {
             startActivity(android.content.Intent(this, DownloadsActivity::class.java))
+        }
+        val maxConnSub = findViewById<TextView>(R.id.tvMaxConnectionsSub)
+        fun refreshMaxConnSub() {
+            val n = com.yk.browser.download.DownloadPrefs.getMaxConnections(this)
+            maxConnSub.text = "একসাথে ${com.yk.browser.download.DownloadNotifier.toBn(n.toString())}টি সংযোগ"
+        }
+        refreshMaxConnSub()
+        findViewById<View>(R.id.rowMaxConnections).setOnClickListener {
+            val options = arrayOf("১", "৪", "৮", "১৬")
+            val values = intArrayOf(1, 4, 8, 16)
+            val current = com.yk.browser.download.DownloadPrefs.getMaxConnections(this)
+            val checked = values.indexOf(current).coerceAtLeast(0)
+            MaterialAlertDialogBuilder(this)
+                .setTitle("সর্বোচ্চ সংযোগ")
+                .setSingleChoiceItems(options, checked) { dialog, which ->
+                    com.yk.browser.download.DownloadPrefs.setMaxConnections(this, values[which])
+                    refreshMaxConnSub()
+                    dialog.dismiss()
+                }
+                .setNegativeButton("বাতিল", null)
+                .show()
         }
         findViewById<View>(R.id.rowPrivacy).setOnClickListener {
             MaterialAlertDialogBuilder(this)

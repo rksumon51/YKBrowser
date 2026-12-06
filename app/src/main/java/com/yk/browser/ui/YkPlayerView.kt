@@ -6,24 +6,30 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.GestureDetector
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
+import android.webkit.CookieManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.PopupMenu
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -43,8 +49,14 @@ class YkPlayerView(context: Context) : FrameLayout(context) {
     var onFullscreenClick: (() -> Unit)? = null
     var onPipClick: (() -> Unit)? = null
     var onDownloadClick: (() -> Unit)? = null
+    var onQualityClick: (() -> Unit)? = null
+    var onOtherLinkClick: (() -> Unit)? = null
     var onFatalError: ((String) -> Unit)? = null
     var canDownload = false
+    /** Page URL the video came from (Referer/Origin + per-URL cookies). */
+    var pageUrl: String = ""
+    /** True for incognito tabs: no cookies are sent to the video host. */
+    var incognito: Boolean = false
 
     private var isFullscreen = false
     private var inPip = false
@@ -140,6 +152,7 @@ class YkPlayerView(context: Context) : FrameLayout(context) {
         audioBtn.setOnClickListener { toggleAudioOnly() }
         fullBtn.setOnClickListener { onFullscreenClick?.invoke() }
         findViewById<View>(R.id.ykPip).setOnClickListener { onPipClick?.invoke() }
+        findViewById<View>(R.id.ykDownload).setOnClickListener { onDownloadClick?.invoke() }
         findViewById<View>(R.id.ykMore).setOnClickListener { showMore(it) }
 
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -166,16 +179,44 @@ class YkPlayerView(context: Context) : FrameLayout(context) {
     // ---- public API ----
 
     fun start(url: String, startMs: Long, userAgent: String, referer: String,
-              cookie: String?) {
+              pageUrl: String, incognito: Boolean) {
         release()
         currentUrl = url
-        val headers = HashMap<String, String>()
-        if (referer.isNotEmpty()) headers["Referer"] = referer
-        if (!cookie.isNullOrEmpty()) headers["Cookie"] = cookie
-        val dsFactory = DefaultHttpDataSource.Factory()
+        this.pageUrl = pageUrl
+        this.incognito = incognito
+        // Per-URL headers: every request (manifest, segments, keys — even on a
+        // different host) gets that URL's own cookies, plus Referer/Origin.
+        val origin = try {
+            val u = Uri.parse(pageUrl)
+            if (u.scheme != null && u.host != null) "${u.scheme}://${u.host}" else ""
+        } catch (e: Exception) { "" }
+        val lang = Locale.getDefault().toLanguageTag()
+        val baseFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(userAgent)
             .setAllowCrossProtocolRedirects(true)
-            .setDefaultRequestProperties(headers)
+            .setConnectTimeoutMs(20_000)
+            .setReadTimeoutMs(20_000)
+        val dsFactory = ResolvingDataSource.Factory(
+            baseFactory,
+            object : ResolvingDataSource.Resolver {
+                override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
+                    val reqUrl = dataSpec.uri.toString()
+                    val headers = HashMap<String, String>()
+                    if (!incognito) {
+                        try {
+                            CookieManager.getInstance().getCookie(reqUrl)?.let {
+                                if (it.isNotEmpty()) headers["Cookie"] = it
+                            }
+                        } catch (e: Exception) { /* skip */ }
+                    }
+                    if (pageUrl.isNotEmpty()) headers["Referer"] = pageUrl
+                    if (origin.isNotEmpty()) headers["Origin"] = origin
+                    headers["User-Agent"] = userAgent
+                    headers["Accept-Language"] = lang
+                    return dataSpec.withRequestHeaders(headers)
+                }
+            }
+        )
         val p = ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
             .build()
@@ -195,7 +236,7 @@ class YkPlayerView(context: Context) : FrameLayout(context) {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                onFatalError?.invoke(error.errorCodeName)
+                onFatalError?.invoke(classifyError(error))
             }
         })
         p.setMediaItem(builder.build())
@@ -223,6 +264,90 @@ class YkPlayerView(context: Context) : FrameLayout(context) {
         player?.release()
         player = null
         keepScreenOn = false
+    }
+
+    fun currentPositionMs(): Long = player?.currentPosition ?: 0L
+
+    fun currentUrl(): String = currentUrl
+
+    /** Bengali classification of an ExoPlayer failure (shown in debug mode). */
+    fun classifyError(error: PlaybackException): String {
+        val code = error.errorCode
+        return when (code) {
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                "সার্ভার ভিডিও দিচ্ছে না (HTTP/নেটওয়ার্ক: ${error.errorCodeName})"
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+                "ভিডিওর ফরম্যাট চলছে না (${error.errorCodeName})"
+            PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
+                "ভিডিও ফাইল পাওয়া যাচ্ছে না (${error.errorCodeName})"
+            PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED,
+            PlaybackException.ERROR_CODE_DRM_SYSTEM_ERROR,
+            PlaybackException.ERROR_CODE_DRM_CONTENT_ERROR,
+            PlaybackException.ERROR_CODE_DRM_DEVICE_REVOKED ->
+                "সুরক্ষিত (DRM) ভিডিও, YK প্লেয়ারে চলবে না (${error.errorCodeName})"
+            else -> "ইন্টারনেট সমস্যা বা অজানা ত্রুটি (${error.errorCodeName})"
+        }
+    }
+
+    /** Quality dialog (HLS): Auto + the real video-track list from ExoPlayer. */
+    fun showQualityDialog() {
+        val p = player
+        if (p == null) {
+            Toast.makeText(context, "এখনো ভিডিও লোড হয়নি", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // (height, group, trackIndex) — one entry per distinct height, best first.
+        val options = mutableListOf<Triple<Int, androidx.media3.common.Tracks.Group, Int>>()
+        val seenHeights = mutableSetOf<Int>()
+        for (group in p.currentTracks.groups) {
+            if (group.type != C.TRACK_TYPE_VIDEO) continue
+            for (i in 0 until group.length) {
+                val format = group.getTrackFormat(i)
+                val h = format.height
+                if (h > 0 && seenHeights.add(h)) {
+                    options.add(Triple(h, group, i))
+                }
+            }
+        }
+        if (options.isEmpty()) {
+            Toast.makeText(context, "এই ভিডিওতে কোয়ালিটি বাছাই নেই", Toast.LENGTH_SHORT).show()
+            return
+        }
+        options.sortByDescending { it.first }
+        val labels = ArrayList<String>()
+        labels.add("অটো")
+        options.forEach { labels.add("${it.first}p") }
+        AlertDialog.Builder(context)
+            .setTitle("কোয়ালিটি বেছে নিন")
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which == 0) {
+                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                        .clearVideoSizeConstraints()
+                        .build()
+                    showHud("কোয়ালিটি: অটো")
+                } else {
+                    val chosen = options[which - 1]
+                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                        .setOverrideForType(
+                            TrackSelectionOverride(chosen.second.mediaTrackGroup, chosen.third)
+                        )
+                        .build()
+                    showHud("কোয়ালিটি: ${chosen.first}p")
+                }
+                scheduleHide()
+            }
+            .setNegativeButton("বাতিল", null)
+            .show()
     }
 
     fun setFullscreenState(on: Boolean) {
@@ -303,6 +428,8 @@ class YkPlayerView(context: Context) : FrameLayout(context) {
             pm.menu.add(0, i, i, "স্পিড ${label}x" + if (s == speed) "  ✓" else "")
         }
         if (canDownload) pm.menu.add(1, 100, 100, "ডাউনলোড")
+        pm.menu.add(1, 102, 102, "কোয়ালিটি")
+        pm.menu.add(1, 103, 103, "অন্য ভিডিও লিংক")
         pm.menu.add(1, 101, 101, "লিংক কপি করুন")
         pm.setOnMenuItemClickListener { item ->
             when {
@@ -312,6 +439,8 @@ class YkPlayerView(context: Context) : FrameLayout(context) {
                     showHud("স্পিড ${speed}x")
                 }
                 item.itemId == 100 -> onDownloadClick?.invoke()
+                item.itemId == 102 -> showQualityDialog()
+                item.itemId == 103 -> onOtherLinkClick?.invoke()
                 item.itemId == 101 -> {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("video", currentUrl))
