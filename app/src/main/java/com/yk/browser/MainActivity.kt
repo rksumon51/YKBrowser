@@ -1,7 +1,7 @@
 package com.yk.browser
 
 import android.annotation.SuppressLint
-import android.app.DownloadManager
+import com.yk.browser.download.DownloadEngine
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -14,12 +14,15 @@ import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Environment
+import android.os.Message
+import android.os.SystemClock
 import android.speech.RecognizerIntent
 import android.text.InputType
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
@@ -44,6 +47,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import java.net.URL
 import java.net.HttpURLConnection
+import java.util.WeakHashMap
+import com.yk.browser.download.HlsDownloader
 import com.yk.browser.ui.SuggestionItem
 import com.yk.browser.ui.SuggestionAdapter
 import com.yk.browser.data.RecentSearches
@@ -64,10 +69,13 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.Button
+import android.widget.ScrollView
 import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
@@ -139,6 +147,15 @@ class MainActivity : AppCompatActivity() {
     private val tabs = mutableListOf<WebView>()
     private var currentTabIndex = 0
     private lateinit var tabContainer: FrameLayout
+
+    /** Opener tab for each popup tab (window.open): Back on a popup returns here. */
+    private val openerOf = WeakHashMap<WebView, WebView>()
+
+    /** Last user tap (uptime ms) per WebView — a window.open up to 8 s after a tap is allowed. */
+    private val lastTapTime = WeakHashMap<WebView, Long>()
+
+    /** window.open timestamps per opener page — at most 3 new windows per 10 s. */
+    private val popupTimes = WeakHashMap<WebView, MutableList<Long>>()
 
     /** WebViews that are incognito tabs (separate profile, never saved/restored). */
     private val incognitoTabs = mutableSetOf<WebView>()
@@ -243,6 +260,25 @@ class MainActivity : AppCompatActivity() {
 
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* download works either way */ }
+
+    private data class PendingDownloadArgs(
+        val url: String, val userAgent: String,
+        val contentDisposition: String?, val mimeType: String, val incognito: Boolean,
+        val fileName: String? = null
+    )
+
+    private var pendingDownloadArgs: PendingDownloadArgs? = null
+
+    private val storagePermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val args = pendingDownloadArgs
+            pendingDownloadArgs = null
+            if (granted && args != null) {
+                startDownload(args.url, args.userAgent, args.contentDisposition, args.mimeType, args.incognito, args.fileName)
+            } else if (args != null) {
+                Toast.makeText(this, "স্টোরেজ অনুমতি ছাড়া ডাউনলোড হবে না", Toast.LENGTH_LONG).show()
+            }
+        }
 
     /** Account sheet: shows sign-in state; opens Settings to manage the account. */
     private fun showAccountMenu(anchor: View) {
@@ -352,6 +388,7 @@ class MainActivity : AppCompatActivity() {
         val profileAvatar: FrameLayout = findViewById(R.id.profileAvatar)
 
         tabContainer = findViewById(R.id.tabContainer)
+        setupDebugOverlay()
 
         // Tab switcher grid (2 columns, full-screen overlay).
         tabGrid.layoutManager = GridLayoutManager(this, 2)
@@ -440,7 +477,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         AdBlocker.refreshEnabled(this)
-        tabs.forEach { syncAdShield(it) }
+        tabs.forEach { syncAdShield(it); syncYkPlayerScript(it) }
+        debugOverlay?.visibility = if (YkPlayerPrefs.isDebug(this)) View.VISIBLE else View.GONE
         super.onResume()
         updateAvatar()
         updateToolbarForCurrentTab()
@@ -484,6 +522,17 @@ class MainActivity : AppCompatActivity() {
         web.settings.mediaPlaybackRequiresUserGesture = false
         web.settings.useWideViewPort = true
         web.settings.loadWithOverviewMode = true
+        // window.open() opens a real new tab (UC-style) instead of replacing this page.
+        web.settings.setSupportMultipleWindows(true)
+        web.settings.javaScriptCanOpenWindowsAutomatically = true
+        // Remember only WHEN the user last tapped this tab (for delayed window.open);
+        // the listener returns false so the touch still reaches the page.
+        web.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_DOWN) {
+                lastTapTime[web] = SystemClock.uptimeMillis()
+            }
+            false
+        }
         CookieManager.getInstance().setAcceptCookie(true)
 
         // Login capture runs only on normal tabs, and only while auto-save is on.
@@ -515,11 +564,14 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread { showYkPlayer(web, url, startSec, title, l, t, w, h, dpr) }
                 },
                 onRect = { l, t, w, h, dpr -> runOnUiThread { updateYkRect(web, l, t, w, h, dpr) } },
-                onStop = { runOnUiThread { if (web == ykPlayerWeb) releaseYkPlayer() } }
+                onStop = { runOnUiThread { if (web == ykPlayerWeb) releaseYkPlayer() } },
+                onMedia = { url, kind, pageUrl -> recordMedia(web, url, kind, pageUrl) },
+                onLog = { msg -> ykDebug(msg) }
             ),
             "YKPlayer"
         )
         syncAdShield(web)
+        syncYkPlayerScript(web)
 
         web.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             startDownload(url, userAgent, contentDisposition, mimeType, incognito)
@@ -542,26 +594,60 @@ class MainActivity : AppCompatActivity() {
                 AdBlocker.check(request)?.let { return it }
                 val u = request.url.toString()
                 val path = u.substringBefore('?').lowercase()
-                if (path.endsWith(".m3u8") || path.endsWith(".mpd") || path.endsWith(".mp4") ||
-                    path.endsWith(".webm") || path.endsWith(".mkv")
-                ) {
-                    sniffedMedia[view] = u
+                val isMediaExt = path.endsWith(".m3u8") || path.endsWith(".mpd") ||
+                    path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".mkv") ||
+                    path.endsWith(".mov") || path.endsWith(".m4v") || path.endsWith(".flv") ||
+                    path.endsWith(".mp3") || path.endsWith(".m4a")
+                if (isMediaExt) {
+                    val kind = when {
+                        path.endsWith(".m3u8") -> "hls_media"
+                        path.endsWith(".mpd") -> "dash"
+                        else -> "file"
+                    }
+                    recordMedia(view, u, kind, view.url ?: "")
+                } else {
+                    // Extension-less stream: a ranged request for video/audio.
+                    val headers = request.requestHeaders
+                    val accept = headers["Accept"] ?: ""
+                    if (headers.containsKey("Range") &&
+                        (accept.contains("video") || accept.contains("audio") ||
+                            accept.contains("*/*"))
+                    ) {
+                        recordMedia(view, u, "file", view.url ?: "")
+                    }
                 }
                 return null
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                view.loadUrl(request.url.toString())
-                return true
+                val url = request.url.toString()
+                val scheme = request.url.scheme?.lowercase() ?: return false
+                return when {
+                    // Normal web navigation: let WebView load it itself so server
+                    // redirects collapse into one history entry (no back-loop).
+                    scheme == "http" || scheme == "https" || scheme == "about" ||
+                        scheme == "javascript" || scheme == "data" -> false
+                    scheme == "file" && url.startsWith("file:///android_asset/") -> false
+                    scheme == "intent" -> handleIntentUrl(view, request, url)
+                    // A web page must not open local files.
+                    scheme == "file" || scheme == "content" -> true
+                    else -> handleExternalScheme(request, url)
+                }
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-                sniffedMedia.remove(view)
+                mediaByTab.remove(view)
                 if (view == ykPlayerWeb) releaseYkPlayer()
                 if (AdBlocker.enabled && !adShieldHandlers.containsKey(view) &&
                     !url.startsWith("file:///android_asset/")
                 ) {
                     view.evaluateJavascript(ADSHIELD_JS, null)
+                }
+                // Document-start script unsupported on this WebView: fallback injection.
+                if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
+                    !url.startsWith("file:///android_asset/")
+                ) {
+                    view.evaluateJavascript(YK_PLAYER_JS, null)
                 }
                 favicon?.let { faviconMap[view] = it }
                 if (view == webview) updateToolbarForCurrentTab()
@@ -569,7 +655,11 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 val isHome = url.startsWith("file:///android_asset/")
-                if (!isHome) view.evaluateJavascript(YK_PLAYER_JS, null)
+                // Fallback injection only when document-start scripts are unsupported
+                // (the script itself guards against double-install).
+                if (!isHome && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    view.evaluateJavascript(YK_PLAYER_JS, null)
+                }
                 if (view == webview) {
                     if (isHome) addressBar.setText("") else addressBar.setText(url)
                     updateToolbarForCurrentTab()
@@ -621,6 +711,66 @@ class MainActivity : AppCompatActivity() {
                     progress.visibility = if (newProgress == 100) View.GONE else View.VISIBLE
                 }
             }
+
+            override fun onCreateWindow(
+                view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message
+            ): Boolean {
+                val now = SystemClock.uptimeMillis()
+                // A tap up to 8 s ago still counts (countdown buttons open late).
+                val tappedRecently = now - (lastTapTime[view] ?: 0L) <= 8000
+                if (!isUserGesture && !tappedRecently) return false
+                // Spam guard: at most 3 new windows per 10 s from one page.
+                val times = popupTimes.getOrPut(view) { mutableListOf() }
+                times.removeAll { now - it > 10_000 }
+                if (times.size >= 3) return false
+                times.add(now)
+                val newTab = createWindowTab(view, isIncognito(view))
+                (resultMsg.obj as WebView.WebViewTransport).webView = newTab
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView) {
+                val idx = tabs.indexOf(window)
+                if (idx >= 0) closeTab(idx)
+            }
+        }
+    }
+
+    /** intent:// links: fallback URL (on a real tap only), else the target app. */
+    private fun handleIntentUrl(view: WebView, request: WebResourceRequest, url: String): Boolean {
+        val intent = try {
+            Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+        } catch (e: Exception) {
+            return true
+        }
+        if (!request.hasGesture()) return true
+        val fallback = intent.getStringExtra("browser_fallback_url")
+        if (fallback != null &&
+            (fallback.startsWith("http://") || fallback.startsWith("https://"))
+        ) {
+            view.loadUrl(fallback)
+            return true
+        }
+        // Drop the selector/component so a page cannot force a specific component.
+        intent.selector = null
+        intent.component = null
+        return try {
+            if (intent.resolveActivity(packageManager) != null) startActivity(intent)
+            true
+        } catch (e: ActivityNotFoundException) {
+            true
+        }
+    }
+
+    /** fb://, whatsapp://, tel:, mailto: ... — only on a real tap, never silently. */
+    private fun handleExternalScheme(request: WebResourceRequest, url: String): Boolean {
+        if (!request.hasGesture()) return true
+        return try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            true
+        } catch (e: ActivityNotFoundException) {
+            true
         }
     }
 
@@ -711,6 +861,24 @@ class MainActivity : AppCompatActivity() {
         newWebView.loadUrl(if (incognito) INCOGNITO_URL else homeUrl())
     }
 
+    /** A popup tab opened by window.open: created right after its opener, no URL
+     *  loaded here — WebView loads the URL itself through the transport. */
+    private fun createWindowTab(opener: WebView, incognito: Boolean): WebView {
+        val wv = WebView(this)
+        wv.layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        )
+        if (incognito) incognitoTabs.add(wv)
+        setupWebView(wv, incognito)
+        val insertAt = (tabs.indexOf(opener) + 1).coerceIn(0, tabs.size)
+        tabs.add(insertAt, wv)
+        tabContainer.addView(wv)
+        openerOf[wv] = opener
+        switchToTab(insertAt)
+        return wv
+    }
+
     private fun switchToTab(index: Int) {
         if (index < 0 || index >= tabs.size) return
         releaseYkPlayer()
@@ -750,9 +918,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val wv = tabs[index]
+        val opener = openerOf[wv]
         if (wv == ykPlayerWeb) releaseYkPlayer()
-        sniffedMedia.remove(wv)
+        mediaByTab.remove(wv)
         adShieldHandlers.remove(wv)?.remove()
+        ykPlayerHandlers.remove(wv)?.remove()
+        openerOf.remove(wv)
+        openerOf.entries.removeAll { it.value == wv }
+        lastTapTime.remove(wv)
+        popupTimes.remove(wv)
         tabContainer.removeView(wv)
         wv.stopLoading()
         wv.destroy()
@@ -763,7 +937,9 @@ class MainActivity : AppCompatActivity() {
         faviconMap.remove(wv)
         if (index < currentTabIndex) currentTabIndex--
         if (currentTabIndex >= tabs.size) currentTabIndex = tabs.size - 1
-        switchToTab(currentTabIndex)
+        // A popup tab closes back to the tab that opened it.
+        val openerIndex = if (opener != null) tabs.indexOf(opener) else -1
+        if (openerIndex >= 0) switchToTab(openerIndex) else switchToTab(currentTabIndex)
         // Last incognito tab closed: wipe the whole incognito profile.
         // webkit 1.9.0: deleteProfile(name) only (the executor+callback
         // overload arrived in a later webkit version).
@@ -840,6 +1016,8 @@ class MainActivity : AppCompatActivity() {
             tabSwitcherOverlay.visibility == View.VISIBLE -> hideTabSwitcher()
             findBar.visibility == View.VISIBLE -> hideFindBar()
             webview.canGoBack() -> webview.goBack()
+            // A popup tab with no history left closes back to its opener.
+            openerOf[webview]?.let { tabs.contains(it) } == true -> closeTab(currentTabIndex)
             else -> super.onBackPressed()
         }
     }
@@ -859,8 +1037,18 @@ class MainActivity : AppCompatActivity() {
 
     // ---- YKBrowser video player (takes over the website's player) ----
 
-    private val sniffedMedia = ConcurrentHashMap<WebView, String>()
+    /** One detected video URL on a tab: kind is hls_master / hls_media / dash / file. */
+    private data class MediaInfo(
+        val url: String,
+        val kind: String,
+        val pageUrl: String,
+        val seenAt: Long = System.currentTimeMillis()
+    )
+
+    /** Per-tab media list (newest first when read), max 20 URLs per tab, deduped. */
+    private val mediaByTab = ConcurrentHashMap<WebView, LinkedHashMap<String, MediaInfo>>()
     private val adShieldHandlers = HashMap<WebView, ScriptHandler>()
+    private val ykPlayerHandlers = HashMap<WebView, ScriptHandler>()
 
     /** Installs / removes the document-start ad shield script on a tab to match the setting. */
     private fun syncAdShield(web: WebView) {
@@ -877,17 +1065,136 @@ class MainActivity : AppCompatActivity() {
             adShieldHandlers.remove(web)?.remove()
         }
     }
+
+    /** Installs / removes the document-start YK player script, like syncAdShield. */
+    private fun syncYkPlayerScript(web: WebView) {
+        val want = YkPlayerPrefs.isEnabled(this)
+        val has = ykPlayerHandlers.containsKey(web)
+        if (want && !has) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                try {
+                    ykPlayerHandlers[web] =
+                        WebViewCompat.addDocumentStartJavaScript(web, YK_PLAYER_JS, setOf("*"))
+                } catch (e: Exception) { /* older WebView: onPageStarted fallback */ }
+            }
+        } else if (!want && has) {
+            ykPlayerHandlers.remove(web)?.remove()
+        }
+    }
+
+    /** Records a detected video URL for a tab (JS bridge + shouldInterceptRequest). */
+    private fun recordMedia(web: WebView, url: String, kind: String, pageUrl: String) {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return
+        try {
+            val host = Uri.parse(url).host ?: return
+            if (AdBlocker.isBlocked(host)) return
+        } catch (e: Exception) {
+            return
+        }
+        // Segments / keys / subtitles / images are not videos.
+        val path = url.substringBefore('?').lowercase()
+        if (path.endsWith(".ts") || path.endsWith(".m4s") || path.endsWith(".aac") ||
+            path.endsWith(".vtt") || path.endsWith(".webvtt") || path.endsWith(".key") ||
+            path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png") ||
+            path.endsWith(".gif") || path.endsWith(".webp")
+        ) return
+        val map = mediaByTab.getOrPut(web) { LinkedHashMap() }
+        synchronized(map) {
+            map.remove(url)
+            map[url] = MediaInfo(url, kind, pageUrl)
+            while (map.size > 20) {
+                val oldest = map.keys.firstOrNull() ?: break
+                map.remove(oldest)
+            }
+        }
+    }
+
+    /** This tab's media list, newest first. */
+    private fun mediaList(web: WebView): List<MediaInfo> {
+        val map = mediaByTab[web] ?: return emptyList()
+        synchronized(map) { return map.values.reversed() }
+    }
+
+    private fun kindOfUrl(url: String): String {
+        val path = url.substringBefore('?').lowercase()
+        return when {
+            path.endsWith(".m3u8") -> "hls_media"
+            path.endsWith(".mpd") -> "dash"
+            else -> "file"
+        }
+    }
+
+    /** Best URL for a tab: hls_master > dash > hls_media > file, same-page first. */
+    private fun pickBestMedia(list: List<MediaInfo>, pageUrl: String): MediaInfo? {
+        for (kind in listOf("hls_master", "dash", "hls_media", "file")) {
+            list.firstOrNull { it.kind == kind && it.pageUrl == pageUrl }?.let { return it }
+            list.firstOrNull { it.kind == kind }?.let { return it }
+        }
+        return null
+    }
+
+    /** Player debug: Log.d always; on-screen overlay only when the switch is on. */
+    private var debugOverlay: TextView? = null
+    private fun setupDebugOverlay() {
+        val tv = TextView(this).apply {
+            setBackgroundColor(Color.parseColor("#CC000000"))
+            setTextColor(Color.WHITE)
+            textSize = 11f
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = if (YkPlayerPrefs.isDebug(this@MainActivity)) View.VISIBLE else View.GONE
+        }
+        tabContainer.addView(
+            tv,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
+            )
+        )
+        debugOverlay = tv
+    }
+
+    private fun ykDebug(msg: String) {
+        Log.d("YKPlayer", msg)
+        if (!YkPlayerPrefs.isDebug(this)) return
+        runOnUiThread {
+            debugOverlay?.let {
+                it.visibility = View.VISIBLE
+                it.text = msg.take(200)
+            }
+        }
+    }
+
     private var ykPlayer: YkPlayerView? = null
     private var ykPlayerWeb: WebView? = null
     private var playerFullscreen = false
     private var playerRect = FloatArray(5)
+    /** The media the open player is playing (kind decides the download path). */
+    private var currentMedia: MediaInfo? = null
+    private var currentMediaTitle: String = ""
+    private var foundDialog: AlertDialog? = null
 
     /** Called from the page (binder thread): a playable URL for this <video>, or null to leave the site's player alone. */
     private fun resolveYkMedia(web: WebView, src: String): String? {
         if (!YkPlayerPrefs.isEnabled(this)) return null
         if (web != webview || ykPlayer != null) return null
-        if (src.startsWith("http://") || src.startsWith("https://")) return src
-        return sniffedMedia[web]   // blob: / empty source -> use the m3u8/mp4 the page requested
+        val pageUrl = web.url ?: ""
+        if (src.startsWith("http://") || src.startsWith("https://")) {
+            val path = src.substringBefore('?').lowercase()
+            val notVideo = path.endsWith(".jpg") || path.endsWith(".jpeg") ||
+                path.endsWith(".png") || path.endsWith(".gif") || path.endsWith(".webp") ||
+                path.endsWith(".js") || path.endsWith(".css") || path.endsWith(".svg")
+            if (!notVideo) {
+                recordMedia(web, src, kindOfUrl(src), pageUrl)
+                return src
+            }
+        }
+        // blob: / empty source -> best of this tab's detected media.
+        val pick = pickBestMedia(mediaList(web), pageUrl)
+        if (pick == null) {
+            ykDebug("no_source: " + src.take(80))
+            return null
+        }
+        return pick.url
     }
 
     private fun showYkPlayer(
@@ -897,23 +1204,32 @@ class MainActivity : AppCompatActivity() {
         if (web != webview) return
         releaseYkPlayer()
         playerRect = floatArrayOf(l.toFloat(), t.toFloat(), w.toFloat(), h.toFloat(), dpr.toFloat())
+        val kind = mediaList(web).firstOrNull { it.url == url }?.kind ?: kindOfUrl(url)
+        currentMedia = MediaInfo(url, kind, web.url ?: "")
+        currentMediaTitle = title
+        ykDebug("source: $kind " + (try { Uri.parse(url).host } catch (e: Exception) { url }))
         val v = YkPlayerView(this)
         ykPlayer = v
         ykPlayerWeb = web
-        val path = url.substringBefore('?').lowercase()
-        v.canDownload = !(path.endsWith(".m3u8") || path.endsWith(".mpd"))
+        v.canDownload = true
         v.onFullscreenClick = { setYkFullscreen(!playerFullscreen) }
         v.onPipClick = { enterYkPip() }
         v.onDownloadClick = {
-            val ext = MimeTypeMap.getFileExtensionFromUrl(url)
-            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "video/mp4"
-            startDownload(url, web.settings.userAgentString, null, mime, isIncognito(web))
+            currentMedia?.let { downloadMediaInfo(it, currentMediaTitle) }
+                ?: Toast.makeText(this, "ডাউনলোডের লিংক পাওয়া যায়নি", Toast.LENGTH_SHORT).show()
         }
-        v.onFatalError = {
+        v.onQualityClick = { ykPlayer?.showQualityDialog() }
+        v.onOtherLinkClick = { showOtherVideoLinks() }
+        v.onFatalError = { msg ->
             v.post {
                 if (ykPlayer === v) {
-                    Toast.makeText(this, "এই ভিডিও YKBrowser প্লেয়ারে চলছে না, সাইটের প্লেয়ারে চলবে",
-                        Toast.LENGTH_SHORT).show()
+                    ykDebug("exoplayer error: $msg")
+                    if (YkPlayerPrefs.isDebug(this)) {
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this, "এই ভিডিও YKBrowser প্লেয়ারে চলছে না, সাইটের প্লেয়ারে চলবে",
+                            Toast.LENGTH_SHORT).show()
+                    }
                     releaseYkPlayer(failed = true)
                 }
             }
@@ -921,10 +1237,201 @@ class MainActivity : AppCompatActivity() {
         tabContainer.addView(v, FrameLayout.LayoutParams(1, 1))
         placeYkPlayer()
         v.start(url, (startSec * 1000).toLong(), web.settings.userAgentString,
-            web.url ?: "", CookieManager.getInstance().getCookie(url))
+            web.url ?: "", web.url ?: "", isIncognito(web))
         if (isOnMobileData()) {
             Toast.makeText(this, "আপনি মোবাইল ডেটায় ভিডিও দেখছেন", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /** "অন্য ভিডিও লিংক": this tab's detected media; picking one plays it in YK Player. */
+    private fun showOtherVideoLinks() {
+        val web = ykPlayerWeb ?: webview
+        val list = mediaList(web)
+        if (list.isEmpty()) {
+            Toast.makeText(this, "এই পেজে আর কোনো ভিডিও লিংক পাওয়া যায়নি", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = list.map { info ->
+            val host = try { Uri.parse(info.url).host ?: info.url } catch (e: Exception) { info.url }
+            val kindLabel = when (info.kind) {
+                "hls_master" -> "HLS মাস্টার"
+                "hls_media" -> "HLS"
+                "dash" -> "DASH"
+                else -> "ফাইল"
+            }
+            "$kindLabel · $host"
+        }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("অন্য ভিডিও লিংক")
+            .setItems(labels) { _, which ->
+                playMediaDirect(web, list[which])
+            }
+            .setNegativeButton("বাতিল", null)
+            .show()
+    }
+
+    /** Plays a detected media URL in YK Player (fullscreen, from the current position). */
+    private fun playMediaDirect(web: WebView, info: MediaInfo) {
+        val posSec = (ykPlayer?.currentPositionMs() ?: 0L) / 1000.0
+        val rect = playerRect
+        showYkPlayer(web, info.url, posSec, currentMediaTitle,
+            rect[0].toDouble(), rect[1].toDouble(), rect[2].toDouble(),
+            rect[3].toDouble(), rect[4].toDouble())
+    }
+
+    /** Browser ⋮ menu → "ভিডিও পাওয়া গেছে (N)": Play / Download per detected video. */
+    private fun showFoundVideosSheet(list: List<MediaInfo>) {
+        val ctx = this
+        val container = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = dp(16)
+            setPadding(pad, pad, pad, pad)
+        }
+        val scroll = ScrollView(ctx).apply { addView(container) }
+        for (info in list) {
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                val padV = dp(8)
+                setPadding(0, padV, 0, padV)
+            }
+            val host = try { Uri.parse(info.url).host ?: info.url } catch (e: Exception) { info.url }
+            val kindLabel = when (info.kind) {
+                "hls_master" -> "HLS"
+                "hls_media" -> "HLS"
+                "dash" -> "DASH"
+                else -> "ফাইল"
+            }
+            val tv = TextView(ctx).apply {
+                text = "$kindLabel · $host"
+                textSize = 14f
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val playBtn = Button(ctx).apply {
+                text = "চালান"
+                setOnClickListener { foundDialog?.dismiss(); playMediaDirect(webview, info) }
+            }
+            val dlBtn = Button(ctx).apply {
+                text = "ডাউনলোড"
+                setOnClickListener {
+                    foundDialog?.dismiss()
+                    downloadMediaInfo(info, webview.title ?: "video")
+                }
+            }
+            row.addView(tv)
+            row.addView(playBtn)
+            row.addView(dlBtn)
+            container.addView(row)
+        }
+        foundDialog = MaterialAlertDialogBuilder(this)
+            .setTitle("ভিডিও পাওয়া গেছে")
+            .setView(scroll)
+            .setNegativeButton("বন্ধ", null)
+            .show()
+    }
+
+    // ---- Player / found-video downloads ----
+
+    private fun mimeFor(url: String): String {
+        val ext = MimeTypeMap.getFileExtensionFromUrl(url)
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "video/mp4"
+    }
+
+    /** File name from the page title (bad chars stripped, max 100 chars) + real extension. */
+    private fun playerFileName(title: String, url: String): String {
+        val clean = title.replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]"), " ")
+            .trim().take(100).ifEmpty { "video" }
+        val ext = MimeTypeMap.getFileExtensionFromUrl(url).takeIf { it.isNotEmpty() } ?: "mp4"
+        return "$clean.$ext"
+    }
+
+    private fun cookieFor(web: WebView, url: String): String? =
+        if (isIncognito(web)) null else CookieManager.getInstance().getCookie(url)
+
+    /** One download path for a detected video, by kind (player button + found sheet). */
+    private fun downloadMediaInfo(info: MediaInfo, title: String) {
+        val web = webview
+        when (info.kind) {
+            "dash" -> Toast.makeText(
+                this, "এই ধরনের ভিডিও ডাউনলোড এখনো সমর্থিত নয়", Toast.LENGTH_LONG
+            ).show()
+            "file" -> {
+                startDownload(
+                    info.url, web.settings.userAgentString, null, mimeFor(info.url),
+                    isIncognito(web), fileName = playerFileName(title, info.url)
+                )
+            }
+            else -> {
+                lifecycleScope.launch {
+                    try {
+                        val inspect = withContext(Dispatchers.IO) {
+                            HlsDownloader.inspect(
+                                info.url, web.url, web.settings.userAgentString,
+                                cookieFor(web, info.url), isIncognito(web)
+                            )
+                        }
+                        if (inspect.isLive) {
+                            Toast.makeText(this@MainActivity,
+                                "লাইভ স্ট্রিম ডাউনলোড হয় না", Toast.LENGTH_LONG).show()
+                            return@launch
+                        }
+                        if (inspect.isMaster && inspect.variants.isNotEmpty()) {
+                            showHlsQualityDialog(info, inspect, title)
+                        } else {
+                            startHlsDownload(info, null, title)
+                        }
+                    } catch (e: Exception) {
+                        Toast.makeText(this@MainActivity,
+                            "ডাউনলোড শুরু করা যায়নি: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    /** HLS master: quality dialog (resolution + estimated size, then HLS downloader). */
+    private fun showHlsQualityDialog(
+        info: MediaInfo, inspect: HlsDownloader.InspectResult, title: String
+    ) {
+        val sorted = inspect.variants.sortedByDescending { it.bandwidth }
+        val labels = ArrayList<String>()
+        labels.add("সেরা কোয়ালিটি (অটো)")
+        sorted.forEach { v ->
+            val res = if (v.height > 0) "${v.height}p" else "${v.bandwidth / 1000} kbps"
+            val size = if (inspect.durationSec > 0) {
+                " · আনুমানিক ${formatApproxSize((v.bandwidth * inspect.durationSec / 8).toLong())}"
+            } else ""
+            labels.add("$res$size")
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("কোয়ালিটি বেছে নিন")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val variant = if (which == 0) sorted.firstOrNull()?.url
+                else sorted.getOrNull(which - 1)?.url
+                startHlsDownload(info, variant, title)
+            }
+            .setNegativeButton("বাতিল", null)
+            .show()
+    }
+
+    private fun formatApproxSize(bytes: Long): String {
+        if (bytes < 1024) return "$bytes B"
+        if (bytes < 1024 * 1024) return "${bytes / 1024} KB"
+        if (bytes < 1024 * 1024 * 1024) return "${bytes / (1024 * 1024)} MB"
+        return String.format("%.1f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+    }
+
+    private fun startHlsDownload(info: MediaInfo, variantUrl: String?, title: String) {
+        val web = webview
+        val name = playerFileName(title, info.url)
+            .substringBeforeLast('.', "video") + ".ts"
+        HlsDownloader.start(
+            this, info.url, name, "video/mp2t", web.url,
+            web.settings.userAgentString, cookieFor(web, info.url),
+            isIncognito(web), variantUrl
+        )
+        Toast.makeText(this, "ডাউনলোড শুরু হয়েছে", Toast.LENGTH_SHORT).show()
     }
 
     private fun updateYkRect(web: WebView, l: Double, t: Double, w: Double, h: Double, dpr: Double) {
@@ -998,11 +1505,14 @@ class MainActivity : AppCompatActivity() {
                 .show(WindowInsetsCompat.Type.systemBars())
         }
         (v.parent as? ViewGroup)?.removeView(v)
+        // The site's video resumes paused at the same time (seconds, fractional).
+        val posSec = v.currentPositionMs() / 1000.0
         v.release()
         ykPlayer = null
         ykPlayerWeb = null
+        currentMedia = null
         web?.evaluateJavascript(
-            if (failed) "window.__ykFail&&window.__ykFail()" else "window.__ykRelease&&window.__ykRelease()",
+            if (failed) "window.__ykFail&&window.__ykFail()" else "window.__ykRelease&&window.__ykRelease($posSec)",
             null)
     }
 
@@ -1226,6 +1736,20 @@ class MainActivity : AppCompatActivity() {
             root.findViewById<View>(id).setOnClickListener { menuPopup?.dismiss(); action() }
         }
         item(R.id.menuNewTab) { createNewTab(false) }
+        // "ভিডিও পাওয়া গেছে (N)": only when this tab has detected videos.
+        val foundRow = root.findViewById<View>(R.id.menuFoundVideos)
+        val foundList = mediaList(webview)
+        if (foundList.isNotEmpty()) {
+            foundRow.visibility = View.VISIBLE
+            root.findViewById<TextView>(R.id.menuFoundVideosText).text =
+                "ভিডিও পাওয়া গেছে (${foundList.size})"
+            foundRow.setOnClickListener {
+                menuPopup?.dismiss()
+                showFoundVideosSheet(foundList)
+            }
+        } else {
+            foundRow.visibility = View.GONE
+        }
         val incognitoRow = root.findViewById<View>(R.id.menuIncognitoTab)
         if (incognitoSupported) {
             incognitoRow.setOnClickListener { menuPopup?.dismiss(); createNewTab(true) }
@@ -1342,7 +1866,8 @@ class MainActivity : AppCompatActivity() {
         userAgent: String,
         contentDisposition: String?,
         mimeType: String,
-        incognito: Boolean
+        incognito: Boolean,
+        fileName: String? = null
     ) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
@@ -1350,28 +1875,29 @@ class MainActivity : AppCompatActivity() {
         ) {
             notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         }
-        val filename = URLUtil.guessFileName(url, contentDisposition, mimeType)
-        try {
-            val request = DownloadManager.Request(Uri.parse(url))
-                .setMimeType(mimeType)
-                .setTitle(filename)
-                .setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
-            // Logged-in downloads need the site's cookies + UA — but never the
-            // default profile's cookies for an incognito download.
-            if (!incognito) {
-                CookieManager.getInstance().getCookie(url)?.let {
-                    request.addRequestHeader("Cookie", it)
-                }
-            }
-            request.addRequestHeader("User-Agent", userAgent)
-            val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            dm.enqueue(request)
-            Toast.makeText(this, "ডাউনলোড শুরু: $filename", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "ডাউনলোড শুরু হয়নি: ${e.message}", Toast.LENGTH_LONG).show()
+        // API 24-28 writes into public Downloads via RandomAccessFile: needs
+        // WRITE_EXTERNAL_STORAGE at runtime. Stash the args and retry after grant.
+        if (Build.VERSION.SDK_INT <= 28 &&
+            ContextCompat.checkSelfPermission(this, android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownloadArgs = PendingDownloadArgs(url, userAgent, contentDisposition, mimeType, incognito, fileName)
+            storagePermissionLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
         }
+        val filename = fileName ?: URLUtil.guessFileName(url, contentDisposition, mimeType)
+        // Logged-in downloads need the site's cookies + UA — but never the
+        // default profile's cookies for an incognito download.
+        val referer = tabs.getOrNull(currentTabIndex)?.url
+        val cookie = if (!incognito) {
+            CookieManager.getInstance().getCookie(url)
+        } else {
+            null
+        }
+        DownloadEngine.start(
+            this, url, userAgent, contentDisposition, mimeType, referer, incognito, cookie, fileName
+        )
+        Toast.makeText(this, "ডাউনলোড শুরু: $filename", Toast.LENGTH_SHORT).show()
     }
 
     private fun startVoiceSearch() {
